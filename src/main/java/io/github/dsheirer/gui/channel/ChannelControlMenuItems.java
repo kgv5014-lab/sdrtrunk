@@ -22,20 +22,17 @@ package io.github.dsheirer.gui.channel;
 import io.github.dsheirer.controller.channel.Channel;
 import io.github.dsheirer.controller.channel.ChannelException;
 import io.github.dsheirer.controller.channel.ChannelProcessingManager;
-import io.github.dsheirer.eventbus.MyEventBus;
-import io.github.dsheirer.gui.playlist.channel.ViewChannelRequest;
 import io.github.dsheirer.util.ThreadPool;
-import java.awt.Component;
 import java.util.ArrayList;
 import java.util.List;
-import javax.swing.JMenuItem;
-import javax.swing.JOptionPane;
-import javax.swing.SwingUtilities;
+import javafx.application.Platform;
+import javafx.scene.control.Alert;
+import javafx.scene.control.MenuItem;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Creates the Swing right-click menu items for controlling a channel (start, stop, restart, view/edit) so that the
+ * Creates the right-click menu items for controlling a channel (start, stop, restart) so that the
  * Now Playing panel and the spectrum/waterfall display offer the same actions.
  */
 public class ChannelControlMenuItems
@@ -47,44 +44,35 @@ public class ChannelControlMenuItems
     }
 
     /**
-     * Creates the menu items for the channel.  Start is offered when the channel is stopped, Stop and Restart when it
-     * is running.  Start, stop and restart run in the background and errors are shown in a dialog.
+     * Creates the JavaFX menu items for the channel.  Start is offered when the channel is stopped, Stop and Restart
+     * when it is running.  Start, stop and restart run in the background and errors are shown in a dialog.
      *
      * @param channel to control
      * @param manager to start and stop the channel
-     * @param parent component for error dialogs
-     * @param includeViewEdit true to also include a View/Edit item
      * @return menu items in display order
      */
-    public static List<JMenuItem> create(Channel channel, ChannelProcessingManager manager, Component parent,
-                                         boolean includeViewEdit)
+    public static List<MenuItem> create(Channel channel, ChannelProcessingManager manager)
     {
-        List<JMenuItem> items = new ArrayList<>();
+        List<MenuItem> items = new ArrayList<>();
         String title = channel.getShortTitle();
 
         if(channel.isProcessing())
         {
-            JMenuItem stop = new JMenuItem("Stop: " + title);
-            stop.addActionListener(e -> run(channel, manager, parent, true, false));
+            MenuItem stop = new MenuItem("Stop: " + title);
+            stop.setOnAction(e -> run(channel, manager, true, false));
             items.add(stop);
 
-            JMenuItem restart = new JMenuItem("Restart: " + title);
-            restart.addActionListener(e -> run(channel, manager, parent, true, true));
+            MenuItem restart = new MenuItem("Restart: " + title);
+            restart.setOnAction(e -> run(channel, manager, true, true));
             items.add(restart);
         }
         else
         {
-            JMenuItem start = new JMenuItem("Start: " + title);
-            start.addActionListener(e -> run(channel, manager, parent, false, true));
+            MenuItem start = new MenuItem("Start: " + title);
+            start.setOnAction(e -> run(channel, manager, false, true));
             items.add(start);
         }
 
-        if(includeViewEdit)
-        {
-            JMenuItem viewChannel = new JMenuItem("View/Edit: " + title);
-            viewChannel.addActionListener(e -> MyEventBus.getGlobalEventBus().post(new ViewChannelRequest(channel)));
-            items.add(viewChannel);
-        }
 
         return items;
     }
@@ -94,7 +82,7 @@ public class ChannelControlMenuItems
      * @param stop true to stop the channel first
      * @param start true to start the channel afterward
      */
-    private static void run(Channel channel, ChannelProcessingManager manager, Component parent, boolean stop,
+    private static void run(Channel channel, ChannelProcessingManager manager, boolean stop,
                             boolean start)
     {
         ThreadPool.CACHED.execute(() -> {
@@ -114,9 +102,12 @@ public class ChannelControlMenuItems
             {
                 mLog.error("Error " + (start ? "starting" : "stopping") + " channel [" + channel.getName() + "] - " +
                     ce.getMessage());
-                SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(parent, ce.getMessage(),
-                    "Can't " + (start ? "start" : "stop") + " channel [" + channel.getShortTitle() + "]",
-                    JOptionPane.ERROR_MESSAGE));
+                Platform.runLater(() -> {
+                    Alert alert = new Alert(Alert.AlertType.ERROR, ce.getMessage());
+                    alert.setTitle("Channel");
+                    alert.setHeaderText("Can't " + (start ? "start" : "stop") + " channel [" + channel.getShortTitle() + "]");
+                    alert.show();
+                });
             }
         });
     }

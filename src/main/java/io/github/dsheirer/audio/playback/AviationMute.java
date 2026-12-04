@@ -26,7 +26,7 @@ import io.github.dsheirer.alias.AliasList;
 import io.github.dsheirer.audio.AudioSegment;
 import io.github.dsheirer.identifier.Identifier;
 import io.github.dsheirer.identifier.talkgroup.TalkgroupIdentifier;
-import io.github.dsheirer.preference.paging.PagingPreference;
+import io.github.dsheirer.settings.paging.PagingSettings;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -77,7 +77,7 @@ public class AviationMute
      */
     public static String muteUrl(String pageUrl)
     {
-        String url = pageUrl == null || pageUrl.isBlank() ? PagingPreference.DEFAULT_TRANSCRIBER_URL : pageUrl.strip();
+        String url = pageUrl == null || pageUrl.isBlank() ? PagingSettings.DEFAULT_TRANSCRIBER_URL : pageUrl.strip();
 
         if(url.endsWith("/api/page"))
         {

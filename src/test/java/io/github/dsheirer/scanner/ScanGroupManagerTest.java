@@ -182,7 +182,7 @@ public class ScanGroupManagerTest
     {
         EventBus eventBus = new EventBus();
         List<State> activeStates = new ArrayList<>(List.of(State.CALL));
-        ChannelRotationMonitor monitor = new ChannelRotationMonitor(activeStates, 200, 1000, null);
+        ChannelRotationMonitor monitor = new ChannelRotationMonitor(activeStates, 200, 1000);
         monitor.setInterModuleEventBus(eventBus);
 
         CountDownLatch rotated = new CountDownLatch(1);

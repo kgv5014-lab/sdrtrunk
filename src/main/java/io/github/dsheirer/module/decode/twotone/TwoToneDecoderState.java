@@ -31,7 +31,7 @@ import io.github.dsheirer.message.IMessage;
 import io.github.dsheirer.module.decode.DecoderType;
 import io.github.dsheirer.module.decode.event.DecodeEvent;
 import io.github.dsheirer.module.decode.event.DecodeEventType;
-import io.github.dsheirer.preference.paging.PagingPreference;
+import io.github.dsheirer.settings.paging.PagingSettings;
 import io.github.dsheirer.protocol.Protocol;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
@@ -45,16 +45,16 @@ import java.util.Deque;
 public class TwoToneDecoderState extends DecoderState
 {
     private static final int RECENT_PAGES = 20;
-    private final PagingPreference mPagingPreference;
+    private final PagingSettings mPagingSettings;
     private final Deque<String> mRecentPages = new ArrayDeque<>();
 
     /**
      * Constructs an instance
-     * @param pagingPreference for the station list and transcriber settings, or null to only show raw tones
+     * @param pagingSettings for the station list and transcriber settings, or null to only show raw tones
      */
-    public TwoToneDecoderState(PagingPreference pagingPreference)
+    public TwoToneDecoderState(PagingSettings pagingSettings)
     {
-        mPagingPreference = pagingPreference;
+        mPagingSettings = pagingSettings;
     }
 
     @Override
@@ -74,8 +74,8 @@ public class TwoToneDecoderState extends DecoderState
         if(message instanceof TwoTonePageMessage pageMessage)
         {
             TwoToneDetector.Page page = pageMessage.getPage();
-            TwoToneTable.Entry entry = mPagingPreference != null ?
-                    TwoToneTable.get(mPagingPreference.getTablePath()).match(page.toneA(), page.toneB()) : null;
+            TwoToneTable.Entry entry = mPagingSettings != null ?
+                    TwoToneTable.get(mPagingSettings.getTablePath()).match(page.toneA(), page.toneB()) : null;
             String tones = TwoToneTable.describe(page.toneA(), page.toneB());
             String details = entry != null ? "Page: " + entry.name() + " (" + tones + ")" : "Unknown page " + tones;
 
@@ -99,7 +99,7 @@ public class TwoToneDecoderState extends DecoderState
                 }
             }
 
-            if(mPagingPreference != null && mPagingPreference.isSendToTranscriber())
+            if(mPagingSettings != null && mPagingSettings.isSendToTranscriber())
             {
                 sendToTranscriber(pageMessage, entry);
             }
@@ -133,8 +133,8 @@ public class TwoToneDecoderState extends DecoderState
             }
         }
 
-        TwoTonePageSender.send(mPagingPreference.getTranscriberUrl(), TwoTonePageSender.toJson(message.getPage(),
-                message.getTimestamp(), entry, channel, system, site, frequency, mPagingPreference.getTranscriberApiKey()));
+        TwoTonePageSender.send(mPagingSettings.getTranscriberUrl(), TwoTonePageSender.toJson(message.getPage(),
+                message.getTimestamp(), entry, channel, system, site, frequency, mPagingSettings.getTranscriberApiKey()));
     }
 
     @Override
@@ -166,9 +166,9 @@ public class TwoToneDecoderState extends DecoderState
             }
         }
 
-        if(mPagingPreference != null)
+        if(mPagingSettings != null)
         {
-            sb.append("\nStation list: ").append(mPagingPreference.getTablePath()).append("\n");
+            sb.append("\nStation list: ").append(mPagingSettings.getTablePath()).append("\n");
         }
 
         return sb.toString();

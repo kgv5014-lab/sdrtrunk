@@ -25,7 +25,7 @@ import io.github.dsheirer.identifier.IdentifierUpdateListener;
 import io.github.dsheirer.identifier.IdentifierUpdateNotification;
 import io.github.dsheirer.identifier.MutableIdentifierCollection;
 import io.github.dsheirer.module.Module;
-import io.github.dsheirer.preference.playback.PlaybackPreference;
+import io.github.dsheirer.settings.playback.PlaybackSettings;
 import io.github.dsheirer.sample.Broadcaster;
 import io.github.dsheirer.sample.Listener;
 import org.slf4j.Logger;
@@ -48,7 +48,7 @@ public abstract class AbstractAudioModule extends Module implements IAudioSegmen
     private int mAudioSampleCount = 0;
     private boolean mRecordAudioOverride;
     private int mTimeslot;
-    private PlaybackPreference mPlaybackPreference;
+    private PlaybackSettings mPlaybackSettings;
     private AudioLeveler mAudioLeveler;
 
     /**
@@ -146,21 +146,21 @@ public abstract class AbstractAudioModule extends Module implements IAudioSegmen
     /**
      * Turns on audio leveling for this module, so that the audio it produces is at about the same loudness as all
      * other channels.  Leveling follows the on/off and target level settings in the playback preference.
-     * @param playbackPreference with the leveling settings
+     * @param playbackSettings with the leveling settings
      */
-    public void setAudioLeveling(PlaybackPreference playbackPreference)
+    public void setAudioLeveling(PlaybackSettings playbackSettings)
     {
-        mPlaybackPreference = playbackPreference;
-        mAudioLeveler = playbackPreference != null ? new AudioLeveler() : null;
+        mPlaybackSettings = playbackSettings;
+        mAudioLeveler = playbackSettings != null ? new AudioLeveler() : null;
     }
 
     public void addAudio(float[] audioBuffer)
     {
         AudioSegment audioSegment = getAudioSegment();
 
-        if(mAudioLeveler != null && mPlaybackPreference.isAudioLeveling())
+        if(mAudioLeveler != null && mPlaybackSettings.isAudioLeveling())
         {
-            mAudioLeveler.setTargetDb(mPlaybackPreference.getAudioLevelTarget().getTargetDb());
+            mAudioLeveler.setTargetDb(mPlaybackSettings.getAudioLevelTarget().getTargetDb());
             audioBuffer = mAudioLeveler.process(audioBuffer);
         }
 
@@ -182,6 +182,24 @@ public abstract class AbstractAudioModule extends Module implements IAudioSegmen
         catch(Exception e)
         {
             closeAudioSegment();
+        }
+    }
+
+    /**
+     * Records the bit errors of the voice frame just added with addAudio(). Negative values are ignored.
+     */
+    protected void addVoiceFrameErrors(int errors)
+    {
+        if(errors < 0)
+        {
+            return;
+        }
+        synchronized(this)
+        {
+            if(mAudioSegment != null)
+            {
+                mAudioSegment.addVoiceFrame(errors);
+            }
         }
     }
 

@@ -66,6 +66,16 @@ public class DMRSymbolProcessor extends C4FMSymbolProcessor
     private static final float SYNC_THRESHOLD_EQUALIZED = 70;
     //Once synchronized, sync detections are only allowed within this many symbols of a burst boundary.
     private static final int SYNC_WINDOW_SYMBOLS = 2;
+    //Maximum bit errors (of 48) in a detected sync pattern while acquiring.  Testing: all false sync detections in
+    //600 seconds of noise occurred while acquiring, with 7+ (mostly 12+) bit errors, and a max of 8 eliminated them
+    //(245 bursts to 0) at a cost of < 0.6% valid data bursts on clean recordings and 0.3 - 5.5% on multipath
+    //recordings with injected noise, where valid link control improved.  A max of 10 leaks noise false syncs and 6
+    //costs more multipath data bursts.  Applying the max once synchronized cost 3 - 20% of valid bursts.
+    private static final int SYNC_ACQUISITION_MAX_BIT_ERRORS = 8;
+    //Restores automatic sync mode detection after this many symbols (5 seconds) without a sync detection, so that a
+    //sync mode that was established on earlier traffic (ie direct mode) doesn't prevent detection of later traffic
+    //that uses a different sync mode (ie a repeater) on the same channel.
+    private static final int SYNC_MODE_INACTIVITY_TIMEOUT_SYMBOLS = SYMBOL_RATE * 5;
     private final DMRSyncModeMonitor mSyncModeMonitor = new DMRSyncModeMonitor();
     private final DMRMessageFramer mMessageFramer;
 
@@ -110,6 +120,10 @@ public class DMRSymbolProcessor extends C4FMSymbolProcessor
 
     /**
      * Captures the detected sync pattern to update the sync mode monitor and the message framer.
+     *
+     * Only sync detections that follow a previous sync detection within the max sync interval (ie consecutive sync
+     * periods) are counted toward the sync mode, since noise produces isolated false sync detections while acquiring
+     * that would otherwise accumulate across long idle periods and lock the sync mode to the wrong mode.
      * @param syncDetector that triggered the sync detection.
      */
     @Override
@@ -118,9 +132,30 @@ public class DMRSymbolProcessor extends C4FMSymbolProcessor
         if(syncDetector instanceof DMRSoftSyncDetector dmrSyncDetector)
         {
             DMRSyncPattern pattern = dmrSyncDetector.getDetectedPattern();
-            mSyncModeMonitor.detected(pattern);
+
+            if(getConsecutiveSyncPeriods() >= 2)
+            {
+                mSyncModeMonitor.detected(pattern);
+            }
+
             mMessageFramer.setSyncPattern(pattern);
         }
+    }
+
+    @Override
+    protected int getSyncInactivityTimeoutSymbolCount()
+    {
+        return SYNC_MODE_INACTIVITY_TIMEOUT_SYMBOLS;
+    }
+
+    /**
+     * Restores automatic sync mode detection after a period of inactivity, unless the mode was locked (ie BASE_ONLY
+     * for a traffic channel).
+     */
+    @Override
+    protected void syncInactivityTimeout()
+    {
+        mSyncModeMonitor.reset();
     }
 
     /**
@@ -140,6 +175,12 @@ public class DMRSymbolProcessor extends C4FMSymbolProcessor
 
         int offset = symbolsSinceLastSync % BURST_DIBIT_LENGTH;
         return Math.min(offset, BURST_DIBIT_LENGTH - offset) <= SYNC_WINDOW_SYMBOLS;
+    }
+
+    @Override
+    public int getSyncAcquisitionMaxBitErrors()
+    {
+        return SYNC_ACQUISITION_MAX_BIT_ERRORS;
     }
 
     @Override

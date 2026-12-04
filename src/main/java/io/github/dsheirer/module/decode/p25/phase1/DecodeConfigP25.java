@@ -52,7 +52,8 @@ public abstract class DecodeConfigP25 extends DecodeConfigJMBE
     }
 
     /**
-     * Indicates if traffic channel grants flagged as encrypted should be ignored
+     * Indicates if the traffic channel manager should not allocate (ie tune) a traffic channel for a channel grant
+     * where the service options indicate the call is encrypted.
      */
     @JacksonXmlProperty(isAttribute = true, localName = "ignore_encrypted_calls")
     public boolean getIgnoreEncryptedCalls()
@@ -61,8 +62,8 @@ public abstract class DecodeConfigP25 extends DecodeConfigJMBE
     }
 
     /**
-     * Sets flag to ignore encrypted call traffic channel grants
-     * @param ignore true to ignore encrypted calls.
+     * Sets the ignore encrypted calls option.
+     * @param ignore true to not allocate traffic channels for encrypted calls.
      */
     public void setIgnoreEncryptedCalls(boolean ignore)
     {

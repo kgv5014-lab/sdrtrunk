@@ -19,8 +19,8 @@
 
 package io.github.dsheirer.service.radioreference;
 
-import io.github.dsheirer.preference.UserPreferences;
-import io.github.dsheirer.preference.radioreference.RadioReferencePreference;
+import io.github.dsheirer.settings.Settings;
+import io.github.dsheirer.settings.radioreference.RadioReferenceSettings;
 import io.github.dsheirer.rrapi.RadioReferenceService;
 import io.github.dsheirer.rrapi.type.Agency;
 import io.github.dsheirer.rrapi.type.AgencyInfo;
@@ -43,16 +43,16 @@ public class RadioReferenceFrequencyLookup implements LongFunction<String>
     private static final Logger mLog = LoggerFactory.getLogger(RadioReferenceFrequencyLookup.class);
 
     private final RadioReference mRadioReference;
-    private final UserPreferences mUserPreferences;
+    private final Settings mSettings;
     private final FrequencyLabelIndex mIndex = new FrequencyLabelIndex();
     private final AtomicBoolean mLoading = new AtomicBoolean();
     private volatile boolean mReady;
     private volatile String mStatus = "Not loaded";
 
-    public RadioReferenceFrequencyLookup(RadioReference radioReference, UserPreferences userPreferences)
+    public RadioReferenceFrequencyLookup(RadioReference radioReference, Settings settings)
     {
         mRadioReference = radioReference;
-        mUserPreferences = userPreferences;
+        mSettings = settings;
     }
 
     /**
@@ -102,9 +102,9 @@ public class RadioReferenceFrequencyLookup implements LongFunction<String>
     {
         try
         {
-            int countyId = mUserPreferences.getRadioReferencePreference().getPreferredCountyId();
+            int countyId = mSettings.getRadioReferenceSettings().getPreferredCountyId();
 
-            if(countyId == RadioReferencePreference.INVALID_ID)
+            if(countyId == RadioReferenceSettings.INVALID_ID)
             {
                 mStatus = "Choose your county in the Radio Reference tab of the playlist editor first";
                 return;

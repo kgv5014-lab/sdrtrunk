@@ -27,7 +27,7 @@ import io.github.dsheirer.identifier.configuration.FrequencyConfigurationIdentif
 import io.github.dsheirer.module.decode.event.DecodeEventType;
 import io.github.dsheirer.module.decode.event.IDecodeEvent;
 import io.github.dsheirer.module.decode.nbfm.NBFMTalkgroup;
-import io.github.dsheirer.preference.paging.PagingPreference;
+import io.github.dsheirer.settings.paging.PagingSettings;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -48,7 +48,7 @@ public class TwoToneDecoderChainTest
     /**
      * Paging preference that doesn't touch the user's stored preferences.
      */
-    private static class TestPreference extends PagingPreference
+    private static class TestPreference extends PagingSettings
     {
         private final Path mTable;
         private final String mUrl;

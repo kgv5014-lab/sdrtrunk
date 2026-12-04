@@ -21,7 +21,7 @@ package io.github.dsheirer.gui.channel;
 
 import io.github.dsheirer.controller.channel.Channel;
 import java.util.List;
-import javax.swing.JMenuItem;
+import javafx.scene.control.MenuItem;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,9 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 public class ChannelControlMenuItemsTest
 {
-    private static List<String> labels(Channel channel, boolean viewEdit)
+    private static List<String> labels(Channel channel)
     {
-        return ChannelControlMenuItems.create(channel, null, null, viewEdit).stream().map(JMenuItem::getText).toList();
+        return ChannelControlMenuItems.create(channel, null).stream().map(MenuItem::getText).toList();
     }
 
     @Test
@@ -42,8 +42,7 @@ public class ChannelControlMenuItemsTest
         Channel channel = new Channel("Dispatch");
         channel.processingProperty().set(false);
         String title = channel.getShortTitle();
-        assertEquals(List.of("Start: " + title, "View/Edit: " + title), labels(channel, true));
-        assertEquals(List.of("Start: " + title), labels(channel, false));
+        assertEquals(List.of("Start: " + title), labels(channel));
     }
 
     @Test
@@ -52,6 +51,6 @@ public class ChannelControlMenuItemsTest
         Channel channel = new Channel("Dispatch");
         channel.processingProperty().set(true);
         String title = channel.getShortTitle();
-        assertEquals(List.of("Stop: " + title, "Restart: " + title, "View/Edit: " + title), labels(channel, true));
+        assertEquals(List.of("Stop: " + title, "Restart: " + title), labels(channel));
     }
 }

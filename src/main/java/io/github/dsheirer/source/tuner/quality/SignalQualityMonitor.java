@@ -20,8 +20,8 @@ package io.github.dsheirer.source.tuner.quality;
 
 import io.github.dsheirer.controller.channel.Channel;
 import io.github.dsheirer.module.decode.DecoderType;
-import io.github.dsheirer.preference.UserPreferences;
-import io.github.dsheirer.preference.paging.PagingPreference;
+import io.github.dsheirer.settings.Settings;
+import io.github.dsheirer.settings.paging.PagingSettings;
 import io.github.dsheirer.source.Source;
 import io.github.dsheirer.source.tuner.Tuner;
 import io.github.dsheirer.source.tuner.TunerController;
@@ -68,7 +68,7 @@ public class SignalQualityMonitor
     private static final long HOUR_SECONDS = 3600;
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 
-    private final UserPreferences mUserPreferences;
+    private final Settings mSettings;
     private final DiscoveredTunerModel mDiscoveredTunerModel;
     private final Map<Source,Tuner> mSourceTuners = Collections.synchronizedMap(new WeakHashMap<>());
     private final Set<SignalQualityModule> mModules = ConcurrentHashMap.newKeySet();
@@ -80,12 +80,12 @@ public class SignalQualityMonitor
 
     /**
      * Constructs an instance
-     * @param userPreferences for the logs folder and the transcriber address
+     * @param settings for the logs folder and the transcriber address
      * @param discoveredTunerModel listing the dongles
      */
-    public SignalQualityMonitor(UserPreferences userPreferences, DiscoveredTunerModel discoveredTunerModel)
+    public SignalQualityMonitor(Settings settings, DiscoveredTunerModel discoveredTunerModel)
     {
-        mUserPreferences = userPreferences;
+        mSettings = settings;
         mDiscoveredTunerModel = discoveredTunerModel;
     }
 
@@ -289,10 +289,8 @@ public class SignalQualityMonitor
         List<SignalQualityReport.Row> rows = new ArrayList<>();
         Set<String> listed = new HashSet<>();
 
-        for(int x = 0; x < mDiscoveredTunerModel.getRowCount(); x++)
+        for(DiscoveredTuner discoveredTuner: mDiscoveredTunerModel.getDiscoveredTuners())
         {
-            DiscoveredTuner discoveredTuner = mDiscoveredTunerModel.getDiscoveredTuner(x);
-
             if(discoveredTuner == null)
             {
                 continue;
@@ -364,15 +362,8 @@ public class SignalQualityMonitor
             mSummaries.put(entry.getKey(), SignalQualityReport.summarize(entry.getValue()));
         }
 
-        //Rows updated rather than data changed, so the tuner selected in the Tuners tab stays selected
-        EventQueue.invokeLater(() -> {
-            int rows = mDiscoveredTunerModel.getRowCount();
-
-            if(rows > 0)
-            {
-                mDiscoveredTunerModel.fireTableRowsUpdated(0, rows - 1);
-            }
-        });
+        //Tells the Tuners tab to refresh its Last hour column
+        mDiscoveredTunerModel.signalQualityUpdated();
 
         writeCsv(report);
         send(report);
@@ -382,7 +373,7 @@ public class SignalQualityMonitor
     {
         try
         {
-            Path folder = mUserPreferences.getDirectoryPreference().getDirectoryApplicationLog();
+            Path folder = mSettings.getDirectorySettings().getDirectoryApplicationLog();
             Files.createDirectories(folder);
             Path file = folder.resolve(CSV_FILE_NAME);
             List<String> lines = new ArrayList<>();
@@ -406,7 +397,7 @@ public class SignalQualityMonitor
      */
     public static String signalUrl(String pageUrl)
     {
-        String url = pageUrl == null || pageUrl.isBlank() ? PagingPreference.DEFAULT_TRANSCRIBER_URL : pageUrl.strip();
+        String url = pageUrl == null || pageUrl.isBlank() ? PagingSettings.DEFAULT_TRANSCRIBER_URL : pageUrl.strip();
 
         if(url.endsWith("/api/page"))
         {
@@ -423,7 +414,7 @@ public class SignalQualityMonitor
 
     private void send(SignalQualityReport report)
     {
-        PagingPreference preference = mUserPreferences.getPagingPreference();
+        PagingSettings preference = mSettings.getPagingSettings();
 
         if(!preference.isSendToTranscriber())
         {

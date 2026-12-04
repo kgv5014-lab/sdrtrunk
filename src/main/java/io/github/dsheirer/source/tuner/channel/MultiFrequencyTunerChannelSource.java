@@ -49,7 +49,7 @@ public class MultiFrequencyTunerChannelSource extends TunerChannelSource
     private final static Logger mLog = LoggerFactory.getLogger(MultiFrequencyTunerChannelSource.class);
 
     private TunerManager mTunerManager;
-    private TunerChannelSource mTunerChannelSource;
+    private volatile TunerChannelSource mTunerChannelSource;
     private ScanSequence mScanSequence;
     private ChannelSpecification mChannelSpecification;
     //Rotating to the next source can overlap the outgoing and incoming dispatcher threads and consumers aren't thread safe
@@ -107,6 +107,27 @@ public class MultiFrequencyTunerChannelSource extends TunerChannelSource
     public TunerChannelSource getCurrentSource()
     {
         return mTunerChannelSource;
+    }
+
+    /**
+     * Name of the tuner that provides the current frequency's tuner channel source, which can change as the
+     * frequencies rotate.
+     */
+    @Override
+    public String getTunerName()
+    {
+        TunerChannelSource source = mTunerChannelSource;
+        return source != null ? source.getTunerName() : null;
+    }
+
+    /**
+     * Noise density near the current frequency's tuner channel source.
+     */
+    @Override
+    public double getNoiseDensity()
+    {
+        TunerChannelSource source = mTunerChannelSource;
+        return source != null ? source.getNoiseDensity() : Double.NaN;
     }
 
     /**

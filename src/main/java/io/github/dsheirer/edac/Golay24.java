@@ -64,10 +64,33 @@ public class Golay24
      *
      * @param message - source message containing startIndex + 24 bits length
      * @param startIndex - start of the 24-bit galois 24 protected bit set
-     * @return - corrected 24-bit galois value
+     * @return 0 = no errors, 1 = corrected, 2 = uncorrectable
      */
     public static int checkAndCorrect(CorrectedBinaryMessage message, int startIndex)
     {
+        //The correction below indexes the word from bit 0 and takes the parity over the whole message, so it is only
+        //correct for a message that is exactly the 24-bit word.  Decode any other word in a 24-bit copy.
+        if(startIndex != 0 || message.size() != 24)
+        {
+            CorrectedBinaryMessage word = new CorrectedBinaryMessage(24);
+            int original = message.getInt(startIndex, startIndex + 23);
+            word.load(0, 24, original);
+            int result = checkAndCorrectWord(word);
+            int corrected = word.getInt(0, 23);
+            message.load(startIndex, 24, corrected);
+            message.incrementCorrectedBitCount(Integer.bitCount(original ^ corrected));
+            return result;
+        }
+
+        return checkAndCorrectWord(message);
+    }
+
+    /**
+     * Error detection and correction of a message that is exactly one 24-bit word.
+     */
+    private static int checkAndCorrectWord(CorrectedBinaryMessage message)
+    {
+        int startIndex = 0;
         boolean parityError = message.cardinality() % 2 != 0;
 
         int syndrome = getSyndrome(message, startIndex);
@@ -129,7 +152,16 @@ public class Golay24
 
                         int corrected = message.getInt(0, 22);
 
-                        if(Integer.bitCount(original ^ corrected) > 3)
+                        int bitsCorrected = Integer.bitCount(original ^ corrected);
+
+                        if(bitsCorrected > 3)
+                        {
+                            return 2;
+                        }
+
+                        //Three bits corrected with the overall parity still wrong is a fourth error, which the
+                        //(24,12,8) code detects but can't correct.
+                        if(bitsCorrected == 3 && message.cardinality() % 2 != 0)
                         {
                             return 2;
                         }

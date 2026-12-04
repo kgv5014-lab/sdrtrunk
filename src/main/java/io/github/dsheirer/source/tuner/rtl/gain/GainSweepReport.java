@@ -127,4 +127,52 @@ public final class GainSweepReport
 
         return sb.append("</html>").toString();
     }
+
+    /**
+     * The result as plain text, with the measurements as a fixed-width table, for a dialog.
+     * @param originalGain the tuner had, in tenths of a dB
+     */
+    public static String text(GainOptimizer.Result result, int originalGain)
+    {
+        GainSelector.Choice choice = result.choice();
+        List<Integer> steady = choice.steadyTargets();
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("%-14s%13s", "Gain", "Noise floor"));
+
+        for(int target : steady)
+        {
+            sb.append(String.format("%11s", mhz(result.targets().get(target))));
+        }
+
+        sb.append("  Overload\n");
+
+        for(GainMeasurement m : choice.measurements())
+        {
+            String gain = (m.gain() == choice.gain() ? "> " : "  ") + db(m.gain()) +
+                (m.gain() == originalGain ? " now" : "");
+            sb.append(String.format("%-14s%13.1f", gain, m.floorDb()));
+
+            for(int target : steady)
+            {
+                double snr = m.snrDb()[target];
+                sb.append(String.format("%11s", Double.isNaN(snr) ? "-" : String.format("+%.1f", snr)));
+            }
+
+            sb.append("  ").append(m.overloaded() ? String.format("yes (%.1f%%)", m.clipFraction() * 100) : "")
+                .append("\n");
+        }
+
+        if(choice.measurements().size() < result.gainCount())
+        {
+            sb.append("\nStopped at ").append(db(choice.measurements().getLast().gain()))
+                .append(": higher gains could only be worse.");
+        }
+
+        if(!steady.isEmpty())
+        {
+            sb.append("\nThe frequency columns show how far the signal stands above the noise, in dB.");
+        }
+
+        return sb.toString();
+    }
 }

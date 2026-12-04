@@ -21,7 +21,7 @@ package io.github.dsheirer.scanner;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.dsheirer.preference.paging.PagingPreference;
+import io.github.dsheirer.settings.paging.PagingSettings;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -62,7 +62,7 @@ public class TonedOutFocus
      */
     public static String focusUrl(String pageUrl)
     {
-        String url = pageUrl == null || pageUrl.isBlank() ? PagingPreference.DEFAULT_TRANSCRIBER_URL : pageUrl.strip();
+        String url = pageUrl == null || pageUrl.isBlank() ? PagingSettings.DEFAULT_TRANSCRIBER_URL : pageUrl.strip();
 
         if(url.endsWith("/api/page"))
         {

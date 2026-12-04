@@ -18,39 +18,43 @@
  */
 package io.github.dsheirer.source.tuner.rtl;
 
-import io.github.dsheirer.buffer.INativeBuffer;
-import io.github.dsheirer.preference.UserPreferences;
-import io.github.dsheirer.sample.Listener;
-import io.github.dsheirer.source.SourceException;
+import io.github.dsheirer.settings.Settings;
 import io.github.dsheirer.source.tuner.TunerType;
-import io.github.dsheirer.source.tuner.channel.TunerChannel;
 import io.github.dsheirer.source.tuner.manager.DiscoveredTuner;
 import io.github.dsheirer.source.tuner.manager.TunerManager;
 import io.github.dsheirer.source.tuner.rtl.RTL2832TunerController.SampleRate;
 import io.github.dsheirer.source.tuner.rtl.e4k.E4KTunerConfiguration;
+import io.github.dsheirer.source.tuner.rtl.r8x.R8xTunerConfiguration;
+import io.github.dsheirer.source.tuner.ui.TunerEditor;
+import io.github.dsheirer.source.tuner.ui.TunerSection;
+import io.github.dsheirer.buffer.INativeBuffer;
+import io.github.dsheirer.sample.Listener;
+import io.github.dsheirer.source.SourceException;
+import io.github.dsheirer.source.tuner.channel.TunerChannel;
 import io.github.dsheirer.source.tuner.rtl.gain.GainMeasurement;
 import io.github.dsheirer.source.tuner.rtl.gain.GainOptimizer;
 import io.github.dsheirer.source.tuner.rtl.gain.GainSelector;
 import io.github.dsheirer.source.tuner.rtl.gain.GainSweepReport;
-import io.github.dsheirer.source.tuner.rtl.r8x.R8xTunerConfiguration;
-import io.github.dsheirer.source.tuner.ui.TunerEditor;
-import java.awt.EventQueue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import javax.swing.DefaultComboBoxModel;
-import javax.swing.JButton;
-import javax.swing.JComboBox;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JSeparator;
-import javax.swing.ProgressMonitor;
-import javax.swing.SwingWorker;
-import javax.swing.JToggleButton;
-import javax.swing.SpinnerNumberModel;
-import net.miginfocom.swing.MigLayout;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javafx.application.Platform;
+import javafx.collections.FXCollections;
+import javafx.geometry.Insets;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.ProgressBar;
+import javafx.scene.control.TextArea;
+import javafx.scene.layout.VBox;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.Tooltip;
 
 /**
  * RTL-2832 tuner editor for all supported embedded tuner types (E4000, FC0012, FC0013, FC2580, R820T and R828D).
@@ -61,28 +65,26 @@ import org.slf4j.LoggerFactory;
 public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerConfiguration>
 {
     private static final Logger mLog = LoggerFactory.getLogger(RTL2832TunerEditor.class);
-    private static final long serialVersionUID = 1L;
-    private JButton mTunerInfoButton;
-    private JToggleButton mBiasTButton;
-    private JComboBox<SampleRate> mSampleRateCombo;
-    private JToggleButton mAgcToggleButton;
-    private JComboBox<Gain> mGainCombo;
-    private JLabel mIFGainLabel;
-    private JComboBox<Integer> mIFGainCombo;
-    private JButton mFindGainButton;
+    private ComboBox<SampleRate> mSampleRateCombo;
+    private CheckBox mBiasTCheckBox;
+    private CheckBox mAgcCheckBox;
+    private ComboBox<Gain> mGainCombo;
+    private Label mIFGainLabel;
+    private ComboBox<Integer> mIFGainCombo;
+    private Button mFindGainButton;
     private boolean mFindingGain;
 
     /**
      * Constructs an instance
-     * @param userPreferences for wide-band recordings
+     * @param settings for wide-band recordings
      * @param tunerManager for saving configurations
      * @param discoveredTuner to edit
      */
-    public RTL2832TunerEditor(UserPreferences userPreferences, TunerManager tunerManager, DiscoveredTuner discoveredTuner)
+    public RTL2832TunerEditor(Settings settings, TunerManager tunerManager, DiscoveredTuner discoveredTuner)
     {
-        super(userPreferences, tunerManager, discoveredTuner);
+        super(settings, tunerManager, discoveredTuner);
         init();
-        tunerStatusUpdated();
+        refresh();
     }
 
     @Override
@@ -107,11 +109,6 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
         return R8xTunerConfiguration.MAXIMUM_TUNABLE_FREQUENCY_HZ;
     }
 
-    private String getLogPrefix()
-    {
-        return (hasTuner() ? getTuner().getController().getTunerType().getLabel() : "RTL-2832") + " Tuner Controller - ";
-    }
-
     /**
      * Indicates if the tuner has an E4000 embedded tuner, which supports IF gain control.
      */
@@ -122,65 +119,47 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
 
     private void init()
     {
-        setLayout(new MigLayout("fill,wrap 3", "[right][grow,fill][fill]",
-                "[][][][][][][][][][][][][][][][grow]"));
+        getTuningSection().addRow("Sample Rate", getSampleRateCombo());
 
-        add(new JLabel("Tuner:"));
-        add(getTunerIdLabel());
-        add(getTunerInfoButton());
+        TunerSection gain = addSection("Gain");
+        gain.addRow("Gain", getGainCombo(), getAgcCheckBox());
+        gain.addRow("", getFindGainButton());
+        mIFGainLabel = gain.addRow("IF Gain (dB)", getIFGainCombo());
 
-        add(new JLabel("Status:"));
-        add(getTunerStatusLabel());
-        add(getBiasTButton(), "wrap");
+        TunerSection options = addSection("Options");
+        options.addControl(getBiasTCheckBox());
+    }
 
-        add(getButtonPanel(), "span,align left");
+    @Override
+    protected String getTunerInfo()
+    {
+        StringBuilder sb = new StringBuilder();
+        RTL2832TunerController.Descriptor descriptor = getTuner().getController().getDescriptor();
+        sb.append("<html><h3>RTL-2832 with ").append(getTuner().getController().getTunerType().getLabel())
+                .append(" Tuner</h3>");
 
-        add(new JSeparator(), "span,growx,push");
+        if(descriptor == null)
+        {
+            sb.append("No EEPROM Descriptor Available");
+        }
+        else
+        {
+            sb.append("<b>USB ID: </b>").append(descriptor.getVendorID()).append(":")
+                    .append(descriptor.getProductID()).append("<br>");
+            sb.append("<b>Vendor: </b>").append(descriptor.getVendorLabel()).append("<br>");
+            sb.append("<b>Product: </b>").append(descriptor.getProductLabel()).append("<br>");
+            sb.append("<b>Serial: </b>").append(descriptor.getSerial()).append("<br>");
+            sb.append("<b>IR Enabled: </b>").append(descriptor.irEnabled()).append("<br>");
+            sb.append("<b>Remote Wake: </b>").append(descriptor.remoteWakeupEnabled()).append("<br>");
+        }
 
-        add(new JLabel("Frequency (MHz):"));
-        add(getFrequencyPanel(), "wrap");
-
-        add(new JLabel("Sample Rate:"));
-        add(getSampleRateCombo(), "wrap");
-
-        add(new JSeparator(), "span,growx,push");
-        add(new JLabel("Gain Control"), "wrap");
-
-        add(new JLabel("Gain:"));
-        add(getGainCombo());
-        add(getAgcToggleButton(), "wrap");
-
-        add(new JLabel(""));
-        add(getFindGainButton(), "wrap");
-
-        add(getIFGainLabel());
-        add(getIFGainCombo(), "wrap");
+        return sb.toString();
     }
 
     @Override
     protected void tunerStatusUpdated()
     {
-        setLoading(true);
-
-        if(hasTuner())
-        {
-            getTunerIdLabel().setText(getTuner().getPreferredName());
-        }
-        else
-        {
-            getTunerIdLabel().setText(getDiscoveredTuner().getId());
-        }
-
-        String status = getDiscoveredTuner().getTunerStatus().toString();
-        if(getDiscoveredTuner().hasErrorMessage())
-        {
-            status += " - " + getDiscoveredTuner().getErrorMessage();
-        }
-        getTunerStatusLabel().setText(status);
-        getButtonPanel().updateControls();
-        getFrequencyPanel().updateControls();
-
-        DefaultComboBoxModel<Gain> gainModel = new DefaultComboBoxModel<>();
+        getGainCombo().getItems().clear();
 
         if(hasTuner())
         {
@@ -190,93 +169,95 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
             {
                 for(int gain : controller.getTunerGains())
                 {
-                    gainModel.addElement(new Gain(gain));
+                    getGainCombo().getItems().add(new Gain(gain));
                 }
             }
         }
 
-        getGainCombo().setModel(gainModel);
-
         boolean e4k = isE4K();
-        getIFGainLabel().setVisible(e4k);
+        mIFGainLabel.setVisible(e4k);
         getIFGainCombo().setVisible(e4k);
 
         if(hasTuner() && hasConfiguration())
         {
             RTL2832TunerConfiguration config = getConfiguration();
-            getBiasTButton().setEnabled(true);
-            getBiasTButton().setSelected(config.isBiasT());
-            getTunerInfoButton().setEnabled(true);
-            getSampleRateCombo().setEnabled(true);
-            getSampleRateCombo().setSelectedItem(config.getSampleRate());
             RTL2832TunerController controller = getTuner().getController();
+            getBiasTCheckBox().setDisable(false);
+            getBiasTCheckBox().setSelected(config.isBiasT());
+            getSampleRateCombo().setValue(config.getSampleRate());
             //The FC2580 always uses its internal AGC and the FC0012 doesn't support AGC
             boolean agc = controller.hasGainControl() ? controller.hasTunerAGC() && config.isAGC() : true;
-            getAgcToggleButton().setEnabled(controller.hasTunerAGC());
-            getAgcToggleButton().setSelected(agc);
-            getAgcToggleButton().setToolTipText(getAgcToolTip(controller));
-            getGainCombo().setEnabled(!agc && gainModel.getSize() > 0);
-            getGainCombo().setSelectedItem(new Gain(getTuner().getController().getClosestTunerGain(config.getGain())));
-            getFindGainButton().setEnabled(controller.hasGainControl() && !mFindingGain);
+            getAgcCheckBox().setDisable(!controller.hasTunerAGC());
+            getAgcCheckBox().setSelected(agc);
+            getAgcCheckBox().setTooltip(new Tooltip(getAgcToolTip(controller)));
+            getGainCombo().setDisable(agc || getGainCombo().getItems().isEmpty());
+            getGainCombo().setValue(new Gain(controller.getClosestTunerGain(config.getGain())));
+            getFindGainButton().setDisable(!controller.hasGainControl() || mFindingGain);
 
             if(e4k && config instanceof E4KTunerConfiguration e4kConfig)
             {
-                getIFGainCombo().setEnabled(true);
-                getIFGainCombo().setSelectedItem(e4kConfig.getIFGainDb());
+                getIFGainCombo().setDisable(false);
+                getIFGainCombo().setValue(e4kConfig.getIFGainDb());
             }
         }
         else
         {
-            getBiasTButton().setEnabled(false);
-            getBiasTButton().setSelected(false);
-            getTunerInfoButton().setEnabled(false);
-            getSampleRateCombo().setEnabled(false);
-            getAgcToggleButton().setEnabled(false);
-            getGainCombo().setEnabled(false);
-            getIFGainCombo().setEnabled(false);
-            getFindGainButton().setEnabled(false);
+            getBiasTCheckBox().setDisable(true);
+            getBiasTCheckBox().setSelected(false);
+            getAgcCheckBox().setDisable(true);
+            getGainCombo().setDisable(true);
+            getIFGainCombo().setDisable(true);
+            getFindGainButton().setDisable(true);
         }
 
-        updateSampleRateToolTip();
+        updateSampleRateControl();
+    }
 
-        setLoading(false);
+    @Override
+    protected void tunerLockStateUpdated(boolean locked)
+    {
+        updateSampleRateControl();
     }
 
     /**
-     * Bias-T toggle button
+     * Updates the sample rate combo's enabled state and tooltip according to the tuner controller's lock state.
      */
-    private JToggleButton getBiasTButton()
+    private void updateSampleRateControl()
     {
-        if(mBiasTButton == null)
+        boolean locked = hasTuner() && getTuner().getTunerController().isLockedSampleRate();
+        getSampleRateCombo().setDisable(!hasTuner() || !hasConfiguration() || locked);
+
+        if(locked)
         {
-            mBiasTButton = new JToggleButton("Bias-T");
-            mBiasTButton.setEnabled(false);
-            mBiasTButton.addActionListener(e -> {
-                if(!isLoading())
+            getSampleRateCombo().setTooltip(new Tooltip("Sample rate is locked.  Disable decoding channels to unlock."));
+        }
+        else if(hasTuner())
+        {
+            getSampleRateCombo().setTooltip(new Tooltip("Select a sample rate for the tuner"));
+        }
+        else
+        {
+            getSampleRateCombo().setTooltip(new Tooltip("No tuner available"));
+        }
+    }
+
+    private CheckBox getBiasTCheckBox()
+    {
+        if(mBiasTCheckBox == null)
+        {
+            mBiasTCheckBox = new CheckBox("Bias-T");
+            mBiasTCheckBox.setTooltip(new Tooltip("Provide DC power on the antenna connector (e.g. for an LNA)"));
+            mBiasTCheckBox.setDisable(true);
+            mBiasTCheckBox.setOnAction(e -> {
+                if(!isLoading() && hasTuner())
                 {
-                    getTuner().getController().setBiasT(mBiasTButton.isSelected());
+                    getTuner().getController().setBiasT(mBiasTCheckBox.isSelected());
                     save();
                 }
             });
         }
 
-        return mBiasTButton;
-    }
-
-    /**
-     * Button that provides tuner information
-     */
-    private JButton getTunerInfoButton()
-    {
-        if(mTunerInfoButton == null)
-        {
-            mTunerInfoButton = new JButton("Info");
-            mTunerInfoButton.setEnabled(false);
-            mTunerInfoButton.addActionListener(e -> JOptionPane.showMessageDialog(RTL2832TunerEditor.this,
-                    getTunerInfo(), "Tuner Info", JOptionPane.INFORMATION_MESSAGE));
-        }
-
-        return mTunerInfoButton;
+        return mBiasTCheckBox;
     }
 
     /**
@@ -289,69 +270,33 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
             return;
         }
 
-        boolean agc = getAgcToggleButton().isSelected();
-        Gain gain = (Gain)getGainCombo().getSelectedItem();
-        getGainCombo().setEnabled(!agc && getGainCombo().getItemCount() > 0);
+        boolean agc = getAgcCheckBox().isSelected();
+        Gain gain = getGainCombo().getValue();
+        getGainCombo().setDisable(agc || getGainCombo().getItems().isEmpty());
 
-        try
+        if(applyToTuner("gain", () -> getTuner().getController().setGain(agc,
+                gain != null ? gain.value() : getConfiguration().getGain())))
         {
-            getTuner().getController().setGain(agc, gain != null ? gain.value() : getConfiguration().getGain());
             save();
         }
-        catch(SourceException se)
-        {
-            JOptionPane.showMessageDialog(RTL2832TunerEditor.this, getLogPrefix() +
-                    "couldn't apply the gain setting - " + se.getLocalizedMessage());
-            mLog.error(getLogPrefix() + "couldn't apply gain setting", se);
-        }
     }
 
-    /**
-     * Tool tip for the AGC button that explains when the tuner doesn't support switching AGC.
-     */
-    private static String getAgcToolTip(RTL2832TunerController controller)
-    {
-        if(!controller.hasGainControl())
-        {
-            return "The " + controller.getTunerType().getLabel() + " tuner always uses its automatic gain control (AGC)";
-        }
-        else if(!controller.hasTunerAGC())
-        {
-            return "The " + controller.getTunerType().getLabel() + " tuner doesn't support automatic gain control (AGC)";
-        }
-
-        return "Turn on the tuner's automatic gain control (AGC)";
-    }
-
-    private JToggleButton getAgcToggleButton()
-    {
-        if(mAgcToggleButton == null)
-        {
-            mAgcToggleButton = new JToggleButton("AGC");
-            mAgcToggleButton.setEnabled(false);
-            mAgcToggleButton.setToolTipText("Turn on the tuner's automatic gain control (AGC)");
-            mAgcToggleButton.addActionListener(e -> applyGain());
-        }
-
-        return mAgcToggleButton;
-    }
-
-    private JButton getFindGainButton()
+    private Button getFindGainButton()
     {
         if(mFindGainButton == null)
         {
-            mFindGainButton = new JButton("Find Best Gain");
-            mFindGainButton.setEnabled(false);
-            mFindGainButton.setToolTipText("Tries every gain on the frequencies this tuner is listening to now and " +
-                    "picks the one where signals stand furthest above the noise");
-            mFindGainButton.addActionListener(e -> findBestGain());
+            mFindGainButton = new Button("Find Best Gain");
+            mFindGainButton.setDisable(true);
+            mFindGainButton.setTooltip(new Tooltip("Tries every gain on the frequencies this tuner is listening to " +
+                "now and picks the one where signals stand furthest above the noise"));
+            mFindGainButton.setOnAction(e -> findBestGain());
         }
 
         return mFindGainButton;
     }
 
     /**
-     * Sweeps the tuner through its gains in the background and offers the best one.
+     * Sweeps the tuner through its gains in the background and offers the best one.  JavaFX thread.
      */
     private void findBestGain()
     {
@@ -392,7 +337,7 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
             public List<TunerChannel> channels()
             {
                 return tuner.getChannelSourceManager() != null ?
-                        new ArrayList<>(tuner.getChannelSourceManager().getTunerChannels()) : List.of();
+                    new ArrayList<>(tuner.getChannelSourceManager().getTunerChannels()) : List.of();
             }
 
             @Override
@@ -408,152 +353,204 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
             }
         });
 
-        int answer = JOptionPane.showConfirmDialog(this, "<html>This tries the gain settings on this tuner, on the " +
-                "frequencies it is listening to right now,<br>from the lowest up, and stops once it is past the best one.  It takes up to " + optimizer.seconds() + " seconds, " +
-                "and calls on this tuner may break up while it runs.<br><br>For the best answer, start the channels " +
-                "this tuner is for first.<br><br>Start?</html>", "Find Best Gain", JOptionPane.OK_CANCEL_OPTION);
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, "This tries the gain settings on this tuner, on the " +
+            "frequencies it is listening to right now, from the lowest up, and stops once it is past the best one.  " +
+            "It takes up to " + optimizer.seconds() + " seconds, and calls on this tuner may break up while it " +
+            "runs.\n\nFor the best answer, start the channels this tuner is for first.\n\nStart?",
+            ButtonType.OK, ButtonType.CANCEL);
+        confirm.setTitle("Find Best Gain");
+        confirm.setHeaderText(null);
+        confirm.initOwner(getWindow());
 
-        if(answer != JOptionPane.OK_OPTION)
+        if(confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK)
         {
             return;
         }
 
         final int originalGain = controller.getClosestTunerGain(getConfiguration().getGain());
-        final ProgressMonitor monitor = new ProgressMonitor(this, "Finding the best gain", " ", 0,
-                controller.getTunerGains().length);
-        monitor.setMillisToDecideToPopup(0);
-        monitor.setMillisToPopup(0);
-        mFindingGain = true;
-        getFindGainButton().setEnabled(false);
-        getGainCombo().setEnabled(false);
-        getAgcToggleButton().setEnabled(false);
+        final int total = controller.getTunerGains().length;
+        final AtomicBoolean cancelled = new AtomicBoolean();
+        ProgressBar progressBar = new ProgressBar(0);
+        progressBar.setPrefWidth(320);
+        Label note = new Label(" ");
+        VBox content = new VBox(8, progressBar, note);
+        content.setPadding(new Insets(10));
+        Alert progress = new Alert(Alert.AlertType.NONE, null, ButtonType.CANCEL);
+        progress.setTitle("Finding the best gain");
+        progress.getDialogPane().setContent(content);
+        progress.initOwner(getWindow());
+        progress.setOnCloseRequest(e -> cancelled.set(true));
+        progress.resultProperty().addListener((observable, oldValue, newValue) -> cancelled.set(true));
 
-        new SwingWorker<GainOptimizer.Result,Void>()
-        {
-            @Override
-            protected GainOptimizer.Result doInBackground() throws Exception
+        mFindingGain = true;
+        getFindGainButton().setDisable(true);
+        getGainCombo().setDisable(true);
+        getAgcCheckBox().setDisable(true);
+        progress.show();
+
+        Thread worker = new Thread(() -> {
+            GainOptimizer.Result result = null;
+            Throwable error = null;
+
+            try
             {
-                return optimizer.run(originalGain, (done, total, gain) -> EventQueue.invokeLater(() -> {
-                    monitor.setProgress(done);
-                    monitor.setNote(String.format("Tried %.1f dB (%d of %d)", gain / 10.0, done, total));
-                }), monitor::isCanceled);
+                result = optimizer.run(originalGain, (done, count, gain) -> Platform.runLater(() -> {
+                    progressBar.setProgress(total > 0 ? (double)done / total : 0);
+                    note.setText(String.format("Tried %.1f dB (%d of %d)", gain / 10.0, done, count));
+                }), cancelled::get);
+            }
+            catch(Throwable t)
+            {
+                error = t;
             }
 
-            @Override
-            protected void done()
-            {
-                monitor.close();
-                mFindingGain = false;
-                GainOptimizer.Result result = null;
+            final GainOptimizer.Result finalResult = result;
+            final Throwable finalError = error;
 
-                try
+            Platform.runLater(() -> {
+                mFindingGain = false;
+                cancelled.set(true);
+                progress.setOnCloseRequest(null);
+                progress.close();
+
+                if(finalError != null)
                 {
-                    result = get();
-                }
-                catch(Exception e)
-                {
-                    Throwable cause = e.getCause() != null ? e.getCause() : e;
-                    mLog.error(getLogPrefix() + "couldn't find the best gain", cause);
-                    JOptionPane.showMessageDialog(RTL2832TunerEditor.this, getLogPrefix() +
-                            "couldn't find the best gain - " + cause.getLocalizedMessage());
+                    mLog.error("Couldn't find the best gain", finalError);
+                    showError("Couldn't find the best gain - " + finalError.getLocalizedMessage());
                 }
 
                 //Puts the controls and the tuner back as they were, AGC included
                 tunerStatusUpdated();
                 applyGain();
 
-                if(result != null && hasTuner() && getTuner() == tuner)
+                if(finalResult != null && hasTuner() && getTuner() == tuner)
                 {
-                    offerGain(result, originalGain);
+                    offerGain(finalResult, originalGain);
                 }
-            }
-        }.execute();
+            });
+        }, "sdrtrunk-find-best-gain");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     /**
-     * Shows what the sweep found and applies the chosen gain if the user wants it.
+     * Shows what the sweep found and applies the chosen gain if the user wants it.  JavaFX thread.
      */
     private void offerGain(GainOptimizer.Result result, int originalGain)
     {
         GainSelector.Choice choice = result.choice();
-        mLog.info(getLogPrefix() + "gain sweep chose " + new Gain(choice.gain()) + " by " + choice.rule() +
-                " (was " + new Gain(originalGain) + ")");
+        mLog.info("Gain sweep chose " + new Gain(choice.gain()) + " by " + choice.rule() + " (was " +
+            new Gain(originalGain) + ")");
 
         for(GainMeasurement m : choice.measurements())
         {
-            mLog.info(String.format("%sgain sweep %5.1f dB: noise floor %6.1f dB, overload %.3f%%, signal above " +
-                    "noise %s", getLogPrefix(), m.gain() / 10.0, m.floorDb(), m.clipFraction() * 100,
-                    Arrays.toString(Arrays.stream(m.snrDb()).mapToObj(v -> String.format("%.1f", v)).toArray())));
+            mLog.info(String.format("Gain sweep %5.1f dB: noise floor %6.1f dB, overload %.3f%%, signal above " +
+                "noise %s", m.gain() / 10.0, m.floorDb(), m.clipFraction() * 100,
+                Arrays.toString(Arrays.stream(m.snrDb()).mapToObj(v -> String.format("%.1f", v)).toArray())));
         }
 
-        String use = "Use " + new Gain(choice.gain());
-        String keep = "Keep " + new Gain(originalGain);
-        boolean same = choice.gain() == originalGain && !getAgcToggleButton().isSelected();
-        Object[] options = same ? new Object[]{"OK"} : new Object[]{use, keep};
-        int answer = JOptionPane.showOptionDialog(this, GainSweepReport.html(result, originalGain), "Find Best Gain",
-                JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, options, options[0]);
+        ButtonType use = new ButtonType("Use " + new Gain(choice.gain()), ButtonBar.ButtonData.OK_DONE);
+        ButtonType keep = new ButtonType("Keep " + new Gain(originalGain), ButtonBar.ButtonData.CANCEL_CLOSE);
+        boolean same = choice.gain() == originalGain && !getAgcCheckBox().isSelected();
 
-        if(!same && answer == 0)
+        Label header = new Label("Best gain: " + new Gain(choice.gain()) + (choice.gain() == originalGain ?
+            " (what it is set to now)" : " (it is set to " + new Gain(originalGain) + ")"));
+        header.setStyle("-fx-font-weight: bold;");
+        Label reason = new Label(GainSweepReport.reason(result));
+        reason.setWrapText(true);
+        reason.setMaxWidth(520);
+        TextArea table = new TextArea(GainSweepReport.text(result, originalGain));
+        table.setEditable(false);
+        table.setStyle("-fx-font-family: monospace;");
+        table.setPrefRowCount(Math.min(20, choice.measurements().size() + 4));
+        table.setPrefColumnCount(70);
+        VBox content = new VBox(8, header, reason, table);
+        content.setPadding(new Insets(10));
+
+        Alert alert = same ? new Alert(Alert.AlertType.INFORMATION, null, ButtonType.OK) :
+            new Alert(Alert.AlertType.INFORMATION, null, use, keep);
+        alert.setTitle("Find Best Gain");
+        alert.setHeaderText(null);
+        alert.getDialogPane().setContent(content);
+        alert.initOwner(getWindow());
+
+        if(!same && alert.showAndWait().orElse(keep) == use)
         {
-            getAgcToggleButton().setSelected(false);
-            getGainCombo().setSelectedItem(new Gain(choice.gain()));
+            getAgcCheckBox().setSelected(false);
+            getGainCombo().setValue(new Gain(choice.gain()));
             applyGain();
+        }
+        else if(same)
+        {
+            alert.showAndWait();
         }
     }
 
-    private JComboBox<Gain> getGainCombo()
+    /**
+     * Tool tip for the AGC control that explains when the tuner doesn't support switching AGC.
+     */
+    private static String getAgcToolTip(RTL2832TunerController controller)
+    {
+        if(!controller.hasGainControl())
+        {
+            return "The " + controller.getTunerType().getLabel() + " tuner always uses its automatic gain control (AGC)";
+        }
+        else if(!controller.hasTunerAGC())
+        {
+            return "The " + controller.getTunerType().getLabel() + " tuner doesn't support automatic gain control (AGC)";
+        }
+
+        return "Turn on the tuner's automatic gain control (AGC)";
+    }
+
+    private CheckBox getAgcCheckBox()
+    {
+        if(mAgcCheckBox == null)
+        {
+            mAgcCheckBox = new CheckBox("AGC");
+            mAgcCheckBox.setDisable(true);
+            mAgcCheckBox.setTooltip(new Tooltip("Turn on the tuner's automatic gain control (AGC)"));
+            mAgcCheckBox.setOnAction(e -> applyGain());
+        }
+
+        return mAgcCheckBox;
+    }
+
+    private ComboBox<Gain> getGainCombo()
     {
         if(mGainCombo == null)
         {
-            mGainCombo = new JComboBox<>();
-            mGainCombo.setEnabled(false);
-            mGainCombo.setToolTipText("Tuner gain.  Turn off AGC to enable adjustment.");
-            mGainCombo.addActionListener(e -> applyGain());
+            mGainCombo = new ComboBox<>();
+            mGainCombo.setMaxWidth(Double.MAX_VALUE);
+            mGainCombo.setDisable(true);
+            mGainCombo.setTooltip(new Tooltip("Tuner gain.  Turn off AGC to enable adjustment."));
+            mGainCombo.setOnAction(e -> applyGain());
         }
 
         return mGainCombo;
     }
 
-    private JLabel getIFGainLabel()
-    {
-        if(mIFGainLabel == null)
-        {
-            mIFGainLabel = new JLabel("IF Gain (dB):");
-        }
-
-        return mIFGainLabel;
-    }
-
-    private JComboBox<Integer> getIFGainCombo()
+    private ComboBox<Integer> getIFGainCombo()
     {
         if(mIFGainCombo == null)
         {
-            mIFGainCombo = new JComboBox<>();
+            mIFGainCombo = new ComboBox<>();
+            mIFGainCombo.setMaxWidth(Double.MAX_VALUE);
 
             for(int gain = RTL2832TunerController.E4K_IF_GAIN_MINIMUM; gain <= RTL2832TunerController.E4K_IF_GAIN_MAXIMUM; gain++)
             {
-                mIFGainCombo.addItem(gain);
+                mIFGainCombo.getItems().add(gain);
             }
 
-            mIFGainCombo.setEnabled(false);
-            mIFGainCombo.setToolTipText("E4000 IF gain, distributed across the six IF gain stages");
-            mIFGainCombo.addActionListener(e ->
-            {
-                Integer gain = (Integer)mIFGainCombo.getSelectedItem();
+            mIFGainCombo.setDisable(true);
+            mIFGainCombo.setTooltip(new Tooltip("E4000 IF gain, distributed across the six IF gain stages"));
+            mIFGainCombo.setOnAction(e -> {
+                Integer gain = mIFGainCombo.getValue();
 
-                if(!isLoading() && hasTuner() && gain != null)
+                if(!isLoading() && hasTuner() && gain != null &&
+                    applyToTuner("IF gain", () -> getTuner().getController().setE4KIFGain(gain)))
                 {
-                    try
-                    {
-                        getTuner().getController().setE4KIFGain(gain);
-                        save();
-                    }
-                    catch(SourceException se)
-                    {
-                        JOptionPane.showMessageDialog(RTL2832TunerEditor.this, getLogPrefix() +
-                                "couldn't apply the IF gain setting - " + se.getLocalizedMessage());
-                        mLog.error(getLogPrefix() + "couldn't apply IF gain setting", se);
-                    }
+                    save();
                 }
             });
         }
@@ -561,91 +558,28 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
         return mIFGainCombo;
     }
 
-    private JComboBox<SampleRate> getSampleRateCombo()
+    private ComboBox<SampleRate> getSampleRateCombo()
     {
         if(mSampleRateCombo == null)
         {
-            mSampleRateCombo = new JComboBox<>(SampleRate.values());
-            mSampleRateCombo.setEnabled(false);
-            mSampleRateCombo.addActionListener(e ->
-            {
-                if(!isLoading())
+            mSampleRateCombo = new ComboBox<>(FXCollections.observableArrayList(SampleRate.values()));
+            mSampleRateCombo.setMaxWidth(Double.MAX_VALUE);
+            mSampleRateCombo.setDisable(true);
+            mSampleRateCombo.setOnAction(e -> {
+                SampleRate sampleRate = mSampleRateCombo.getValue();
+
+                if(!isLoading() && hasTuner() && sampleRate != null &&
+                    applyToTuner("sample rate [" + sampleRate.getLabel() + "]",
+                        () -> getTuner().getController().setSampleRate(sampleRate)))
                 {
-                    SampleRate sampleRate = (SampleRate) mSampleRateCombo.getSelectedItem();
-
-                    try
-                    {
-                        getTuner().getController().setSampleRate(sampleRate);
-                        //Adjust the min/max values for the sample rate.
-                        adjustForSampleRate(sampleRate.getRate());
-                        save();
-                    }
-                    catch(SourceException se)
-                    {
-                        JOptionPane.showMessageDialog(RTL2832TunerEditor.this,
-                                getLogPrefix() + "couldn't apply the sample rate setting [" +
-                                        sampleRate.getLabel() + "] " + se.getLocalizedMessage());
-
-                        mLog.error(getLogPrefix() + "couldn't apply sample rate setting [" + sampleRate.getLabel() +
-                                "]", se);
-                    }
+                    //Adjust the min/max values for the sample rate.
+                    adjustForSampleRate(sampleRate.getRate());
+                    save();
                 }
             });
         }
 
         return mSampleRateCombo;
-    }
-
-    /**
-     * Updates the sample rate tooltip according to the tuner controller's lock state.
-     */
-    private void updateSampleRateToolTip()
-    {
-        if(hasTuner() && getTuner().getTunerController().isLockedSampleRate())
-        {
-            getSampleRateCombo().setToolTipText("Sample Rate is locked.  Disable decoding channels to unlock.");
-        }
-        else if(hasTuner())
-        {
-            getSampleRateCombo().setToolTipText("Select a sample rate for the tuner");
-        }
-        else
-        {
-            getSampleRateCombo().setToolTipText("No tuner available");
-        }
-    }
-
-    @Override
-    public void setTunerLockState(boolean locked)
-    {
-        getFrequencyPanel().updateControls();
-        getSampleRateCombo().setEnabled(!locked);
-        updateSampleRateToolTip();
-    }
-
-    private String getTunerInfo()
-    {
-        StringBuilder sb = new StringBuilder();
-        RTL2832TunerController.Descriptor descriptor = getTuner().getController().getDescriptor();
-        sb.append("<html><h3>RTL-2832 with ").append(getTuner().getController().getTunerType().getLabel())
-                .append(" Tuner</h3>");
-
-        if(descriptor == null)
-        {
-            sb.append("No EEPROM Descriptor Available");
-        }
-        else
-        {
-            sb.append("<b>USB ID: </b>").append(descriptor.getVendorID()).append(":")
-                    .append(descriptor.getProductID()).append("<br>");
-            sb.append("<b>Vendor: </b>").append(descriptor.getVendorLabel()).append("<br>");
-            sb.append("<b>Product: </b>").append(descriptor.getProductLabel()).append("<br>");
-            sb.append("<b>Serial: </b>").append(descriptor.getSerial()).append("<br>");
-            sb.append("<b>IR Enabled: </b>").append(descriptor.irEnabled()).append("<br>");
-            sb.append("<b>Remote Wake: </b>").append(descriptor.remoteWakeupEnabled()).append("<br>");
-        }
-
-        return sb.toString();
     }
 
     @Override
@@ -654,22 +588,17 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
         if(hasConfiguration() && !isLoading())
         {
             RTL2832TunerConfiguration config = getConfiguration();
+            saveCommonSettings(config);
             config.setBiasT(getTuner().getController().isBiasT());
-            config.setFrequency(getFrequencyControl().getFrequency());
-            config.setMinimumFrequency(getMinimumFrequencyTextField().getFrequency());
-            config.setMaximumFrequency(getMaximumFrequencyTextField().getFrequency());
-            double value = ((SpinnerNumberModel)getFrequencyCorrectionSpinner().getModel()).getNumber().doubleValue();
-            config.setFrequencyCorrection(value);
-            config.setAutoPPMCorrectionEnabled(getAutoPPMCheckBox().isSelected());
-            config.setSampleRate((SampleRate)getSampleRateCombo().getSelectedItem());
-            config.setAGC(getAgcToggleButton().isSelected());
+            config.setSampleRate(getSampleRateCombo().getValue());
+            config.setAGC(getAgcCheckBox().isSelected());
 
-            if(getGainCombo().getSelectedItem() instanceof Gain gain)
+            if(getGainCombo().getValue() instanceof Gain gain)
             {
                 config.setGain(gain.value());
             }
 
-            if(config instanceof E4KTunerConfiguration e4k && getIFGainCombo().getSelectedItem() instanceof Integer ifGain)
+            if(config instanceof E4KTunerConfiguration e4k && getIFGainCombo().getValue() instanceof Integer ifGain)
             {
                 e4k.setIFGainDb(ifGain);
             }
@@ -682,7 +611,7 @@ public class RTL2832TunerEditor extends TunerEditor<RTL2832Tuner, RTL2832TunerCo
      * Tuner gain combo box entry.
      * @param value in tenths of a dB
      */
-    record Gain(int value)
+    private record Gain(int value)
     {
         @Override
         public String toString()

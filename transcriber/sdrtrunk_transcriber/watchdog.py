@@ -56,6 +56,8 @@ TRANSCRIBER_BUSY_S = 180
 HEARTBEAT_FILE = "transcriber-heartbeat"
 # Made by edit-mode.bat while the normal SDRTrunk window is open for changes.
 EDIT_FLAG = HOME / "edit-mode.flag"
+# Ticked off in the tray icon ("Close Ollama's own app automatically"): Ollama's tray app is left running.
+OLLAMA_APP_FLAG = HOME / "ollama-app-allowed.flag"
 # Made by the updater while it updates: nothing is checked or restarted until it's gone.
 UPDATING_FLAG = HOME / "updating.flag"
 # Made by the tray icon's "Restart everything".
@@ -221,6 +223,10 @@ class System:
         """Is edit-mode.bat showing the normal SDRTrunk window right now?"""
         return EDIT_FLAG.exists()
 
+    def ollama_app_allowed(self) -> bool:
+        """True when the tray icon's "Close Ollama's own app automatically" is unticked."""
+        return OLLAMA_APP_FLAG.exists()
+
     def updating(self) -> bool:
         return UPDATING_FLAG.exists()
 
@@ -363,7 +369,7 @@ class Ollama(Program):
     def check(self):
         # The tray app comes back with Windows and Ollama's own updates, and then keeps trying to start a
         # second server (with lots of CPU). The server this watchdog started is all that's needed.
-        if self.system.running(OLLAMA_TRAY):
+        if not self.system.ollama_app_allowed() and self.system.running(OLLAMA_TRAY):
             log.info("Closing the Ollama tray app (it keeps trying to start a second Ollama)")
             self.system.kill_name(OLLAMA_TRAY)
         if not self.system.answers(self.url, timeout=10):

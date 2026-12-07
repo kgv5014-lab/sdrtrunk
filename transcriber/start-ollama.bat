@@ -34,8 +34,9 @@ if defined GPU_UUID (
   set CUDA_VISIBLE_DEVICES=
 )
 
-rem The Ollama tray app starts its own copy at sign-in, which would use the wrong card. Stop it.
-taskkill /im "ollama app.exe" /f >nul 2>&1
+rem The Ollama tray app starts its own copy at sign-in, which would use the wrong card. Stop it, unless
+rem "Close Ollama's own app automatically" is unticked in the SDRTrunk Plus tray icon.
+if not exist ollama-app-allowed.flag taskkill /im "ollama app.exe" /f >nul 2>&1
 taskkill /im ollama.exe /f /t >nul 2>&1
 rem Newer Ollama holds the model in llama-server.exe; one left over keeps the model on the card and in RAM,
 rem and the new copy then doesn't fit and runs partly on the CPU.
@@ -51,12 +52,14 @@ if defined SDRTRUNK_HIDDEN (
 timeout /t 5 /nobreak >nul
 rem The Ollama tray app can start again with Windows or on its own; it then keeps trying to start a second
 rem copy of Ollama (hundreds of "port already in use" errors in its log). This window's copy is all that's needed.
+if exist ollama-app-allowed.flag goto model
 taskkill /im "ollama app.exe" /f >nul 2>&1
 if exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Ollama.lnk" (
   del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Ollama.lnk" >nul 2>&1
   echo Turned off the Ollama tray app starting with Windows; this window starts Ollama instead.
 )
 
+:model
 ollama list | findstr /c:"%MODEL%" >nul
 if errorlevel 1 (
   echo Downloading %MODEL% once, about 6.6 GB. Needs a recent Ollama; if it fails, update Ollama from https://ollama.com/download...

@@ -25,6 +25,8 @@ $updatingFlag = Join-Path $here 'updating.flag'
 $speakersOffFile = Join-Path $here 'speakers-off.flag'
 $resultFile = Join-Path $here 'control-result.txt'
 $windowsOffFile = Join-Path $here 'windows-off.flag'
+# Unticking "Close Ollama's own app automatically" writes this; the watchdog and start-ollama.bat then leave it running.
+$ollamaAppFile = Join-Path $here 'ollama-app-allowed.flag'
 $script:wantWindows = -not (Test-Path $windowsOffFile)
 # Windows are opened once per run of this icon.
 $script:windowsDone = $false
@@ -235,6 +237,10 @@ $windowsItem = Add-Item "Open the windows when I'm signed in" {
     if ($script:wantWindows) { Remove-Item $windowsOffFile -ErrorAction SilentlyContinue; $script:windowsDone = $false }
     else { Set-Content $windowsOffFile 'Windows at sign-in turned off from the tray icon' }
 }
+$ollamaAppItem = Add-Item "Close Ollama's own app automatically" {
+    if (Test-Path $ollamaAppFile) { Remove-Item $ollamaAppFile -ErrorAction SilentlyContinue }
+    else { Set-Content $ollamaAppFile "Ollama's own app allowed from the tray icon" }
+}
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 Add-Item 'Restart everything' {
     if (-not $script:status) {
@@ -277,6 +283,7 @@ $menu.add_Opening({
     }
     $speakersItem.Checked = $script:wantSpeakers
     $windowsItem.Checked = $script:wantWindows
+    $ollamaAppItem.Checked = -not (Test-Path $ollamaAppFile)
     $editItem.Enabled = [bool]$script:status
 })
 $tray.add_DoubleClick({ Start-Process "http://127.0.0.1:$($script:port)/map" })

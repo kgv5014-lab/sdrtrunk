@@ -82,6 +82,9 @@ class FakeSystem:
     def kill_name(self, image):
         self.killed_names.append(image)
 
+    def ollama_app_allowed(self):
+        return getattr(self, "app_allowed", False)
+
     def running(self, image):
         return image in getattr(self, "processes", ())
 
@@ -504,6 +507,15 @@ def test_ollama_tray_app_is_closed_whenever_it_comes_back():
     system.processes = {"ollama app.exe"}
     run_checks(dog, system, 1)
     assert system.killed_names == ["ollama app.exe"]
+
+
+def test_ollama_tray_app_is_left_alone_when_unticked_in_the_tray():
+    dog, system, _ = make(sdrtrunk_bat=BAT)
+    dog.start_all()
+    system.app_allowed = True
+    system.processes = {"ollama app.exe"}
+    run_checks(dog, system, 8)
+    assert system.killed_names == []
 
 
 def test_model_partly_on_the_cpu_is_unloaded_once_in_a_while():

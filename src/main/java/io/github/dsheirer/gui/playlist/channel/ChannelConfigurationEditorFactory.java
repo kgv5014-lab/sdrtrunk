@@ -77,6 +77,10 @@ public class ChannelConfigurationEditorFactory
                 return new MotorolaTypeIIConfigurationEditor(playlistManager, tunerManager, settings, filterProcessor);
             case TETRA:
                 return new TetraConfigurationEditor(playlistManager, tunerManager, settings, filterProcessor);
+            case YSF:
+                return new YSFConfigurationEditor(playlistManager, tunerManager, settings, filterProcessor);
+            case DPMR:
+                return new DPMRConfigurationEditor(playlistManager, tunerManager, settings, filterProcessor);
             default:
                 if(decoderType != null && !mLoggedUnrecognizedTypes.contains(decoderType))
                 {

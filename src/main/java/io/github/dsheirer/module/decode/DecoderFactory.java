@@ -56,6 +56,11 @@ import io.github.dsheirer.module.decode.dmr.DMRDecoder;
 import io.github.dsheirer.module.decode.dmr.DMRDecoderState;
 import io.github.dsheirer.module.decode.dmr.DMRTrafficChannelManager;
 import io.github.dsheirer.module.decode.dmr.DecodeConfigDMR;
+import io.github.dsheirer.module.decode.dpmr.DPMRDecoder;
+import io.github.dsheirer.module.decode.dpmr.DPMRDecoderState;
+import io.github.dsheirer.module.decode.dpmr.DPMRMessageFilter;
+import io.github.dsheirer.module.decode.dpmr.DecodeConfigDPMR;
+import io.github.dsheirer.module.decode.dpmr.audio.DPMRAudioModule;
 import io.github.dsheirer.module.decode.dmr.audio.DMRAudioModule;
 import io.github.dsheirer.module.decode.dmr.channel.DMRChannel;
 import io.github.dsheirer.module.decode.dmr.channel.DMRLsn;
@@ -93,6 +98,7 @@ import io.github.dsheirer.module.decode.moto.DecodeConfigMotorolaTypeII;
 import io.github.dsheirer.module.decode.moto.MotorolaTypeIIAnalogAudioFilter;
 import io.github.dsheirer.module.decode.moto.MotorolaTypeIIDecoder;
 import io.github.dsheirer.module.decode.moto.MotorolaTypeIIDecoderState;
+import io.github.dsheirer.module.decode.moto.MotorolaTypeIILowSpeedDataFilter;
 import io.github.dsheirer.module.decode.moto.MotorolaTypeIIMessageFilter;
 import io.github.dsheirer.module.decode.moto.MotorolaTypeIITrafficChannelManager;
 import io.github.dsheirer.module.decode.moto.MotorolaTypeIITrafficDecoderState;
@@ -152,6 +158,12 @@ import io.github.dsheirer.module.decode.tetra.TetraTrafficChannelManager;
 import io.github.dsheirer.module.decode.tetra.audio.TetraAudioModule;
 import io.github.dsheirer.module.decode.tetra.message.filter.TetraMessageFilterSet;
 import io.github.dsheirer.module.decode.tetra.phy.TetraMode;
+import io.github.dsheirer.module.decode.ysf.DecodeConfigYSF;
+import io.github.dsheirer.module.decode.ysf.YSFDecoder;
+import io.github.dsheirer.module.decode.ysf.YSFDecoderState;
+import io.github.dsheirer.module.decode.ysf.YSFMessageFilter;
+import io.github.dsheirer.module.decode.ysf.audio.YSFAudioModule;
+import io.github.dsheirer.module.decode.ysf.audio.YSFFullRateAudioModule;
 import io.github.dsheirer.module.decode.traffic.TrafficChannelManager;
 import io.github.dsheirer.module.demodulate.fm.FMDemodulatorModule;
 import io.github.dsheirer.settings.Settings;
@@ -170,7 +182,6 @@ import org.slf4j.LoggerFactory;
 public class DecoderFactory
 {
     private final static Logger mLog = LoggerFactory.getLogger(DecoderFactory.class);
-    private static final double FM_CHANNEL_BANDWIDTH = 12500.0;
     private static final boolean AUDIO_FILTER_ENABLE = true;
 
     /**
@@ -256,7 +267,7 @@ public class DecoderFactory
                 processNXDN(channel, settings, modules, aliasList, decodeConfig, trafficChannelManager, channelDescriptor);
                 break;
             case PASSPORT:
-                processPassport(channel, modules, aliasList, decodeConfig);
+                processPassport(channel, modules, aliasList, (DecodeConfigPassport) decodeConfig);
                 break;
             case P25_PHASE1:
                 processP25Phase1(channel, settings, modules, aliasList, trafficChannelManager, channelDescriptor);
@@ -271,11 +282,25 @@ public class DecoderFactory
                 processTetra(channel, settings, modules, aliasList, (DecodeConfigTetra)decodeConfig,
                     trafficChannelManager, channelDescriptor);
                 break;
+            case YSF:
+                processYSF(settings, modules, aliasList, (DecodeConfigYSF)decodeConfig);
+                break;
+            case DPMR:
+                processDPMR(settings, modules, aliasList, (DecodeConfigDPMR)decodeConfig);
+                break;
             default:
                 throw new IllegalArgumentException("Unknown decoder type [" + decodeConfig.getDecoderType().toString() + "]");
         }
 
         configureTalkerAliasAutoAdd(channel, modules, aliasModel);
+
+        for(Module module: modules)
+        {
+            if(module instanceof TrafficChannelManager tcm)
+            {
+                tcm.setAliasList(aliasList);
+            }
+        }
 
         return modules;
     }
@@ -296,7 +321,7 @@ public class DecoderFactory
             modules.add(new NBFMDecoder(nbfmConfig));
             modules.add(new MotorolaTypeIITrafficDecoderState(channel.getName(), nbfmConfig));
             List<AbstractAudioFilter> filterList = new ArrayList<>();
-            filterList.add(new HighPassAudioFilter());
+            filterList.add(new MotorolaTypeIILowSpeedDataFilter());
 
             if(decodeConfig.getAnalogDeemphasis() != AnalogDeemphasis.NONE)
             {
@@ -349,6 +374,39 @@ public class DecoderFactory
                 }
             }
         }
+    }
+
+    /**
+     * Creates the dPMR decoder, decoder state and AMBE+2 audio module.
+     */
+    private static void processDPMR(Settings settings, List<Module> modules, AliasList aliasList,
+                                    DecodeConfigDPMR decodeConfig)
+    {
+        modules.add(new DPMRDecoder(decodeConfig));
+        modules.add(new DPMRDecoderState());
+        DPMRAudioModule audioModule = new DPMRAudioModule(settings, aliasList);
+        configureJMBEAudioModule(audioModule, decodeConfig);
+        modules.add(audioModule);
+    }
+
+    /**
+     * Creates the Yaesu System Fusion (YSF) decoder, decoder state and audio modules.  YSF transmissions use AMBE+2
+     * half-rate (V/D mode 1 and 2) or IMBE full-rate (voice full rate) audio, so the channel has an audio module for
+     * each codec.
+     */
+    private static void processYSF(Settings settings, List<Module> modules, AliasList aliasList,
+                                   DecodeConfigYSF decodeConfig)
+    {
+        modules.add(new YSFDecoder(decodeConfig));
+        modules.add(new YSFDecoderState());
+
+        YSFAudioModule halfRateAudioModule = new YSFAudioModule(settings, aliasList);
+        configureJMBEAudioModule(halfRateAudioModule, decodeConfig);
+        modules.add(halfRateAudioModule);
+
+        YSFFullRateAudioModule fullRateAudioModule = new YSFFullRateAudioModule(settings, aliasList);
+        configureJMBEAudioModule(fullRateAudioModule, decodeConfig);
+        modules.add(fullRateAudioModule);
     }
 
     /**
@@ -528,7 +586,7 @@ public class DecoderFactory
      * @param aliasList for the channel
      * @param decodeConfig for the channel
      */
-    private static void processPassport(Channel channel, List<Module> modules, AliasList aliasList, DecodeConfiguration decodeConfig) {
+    private static void processPassport(Channel channel, List<Module> modules, AliasList aliasList, DecodeConfigPassport decodeConfig) {
         modules.add(new PassportDecoder(decodeConfig));
         modules.add(new PassportDecoderState());
         List<AbstractAudioFilter> filterList = new ArrayList<>();
@@ -536,7 +594,7 @@ public class DecoderFactory
         modules.add(new AudioModule(aliasList, filterList));
         if(channel.getSourceConfiguration().getSourceType() == SourceType.TUNER)
         {
-            modules.add(new FMDemodulatorModule(FM_CHANNEL_BANDWIDTH));
+            modules.add(new FMDemodulatorModule(decodeConfig.getChannelBandwidth()));
         }
     }
 
@@ -555,7 +613,7 @@ public class DecoderFactory
         DecodeConfigMPT1327 mptConfig = decodeConfig;
         ChannelMap channelMap = channelMapModel.getChannelMap(mptConfig.getChannelMapName());
         Sync sync = mptConfig.getSync();
-        modules.add(new MPT1327Decoder(sync));
+        modules.add(new MPT1327Decoder(sync, decodeConfig.getChannelBandwidth()));
         List<AbstractAudioFilter> filterList = new ArrayList<>();
         filterList.add(new HighPassAudioFilter());
         final int callTimeoutMilliseconds = mptConfig.getCallTimeoutSeconds() * 1000;
@@ -569,7 +627,7 @@ public class DecoderFactory
         SourceType sourceType = channel.getSourceConfiguration().getSourceType();
         if(sourceType == SourceType.TUNER || sourceType == SourceType.TUNER_MULTIPLE_FREQUENCIES)
         {
-            modules.add(new FMDemodulatorModule(FM_CHANNEL_BANDWIDTH));
+            modules.add(new FMDemodulatorModule(decodeConfig.getChannelBandwidth()));
         }
 
         if(channelType == ChannelType.STANDARD)
@@ -608,7 +666,7 @@ public class DecoderFactory
         modules.add(new AudioModule(aliasList, filterList));
         if(channel.getSourceConfiguration().getSourceType() == SourceType.TUNER)
         {
-            modules.add(new FMDemodulatorModule(FM_CHANNEL_BANDWIDTH));
+            modules.add(new FMDemodulatorModule(decodeConfig.getChannelBandwidth()));
         }
     }
 
@@ -628,7 +686,7 @@ public class DecoderFactory
         modules.add(new AudioModule(aliasList, filterList));
         if(channel.getSourceConfiguration().getSourceType() == SourceType.TUNER)
         {
-            modules.add(new FMDemodulatorModule(FM_CHANNEL_BANDWIDTH));
+            modules.add(new FMDemodulatorModule(decodeConfig.getChannelBandwidth()));
         }
     }
 
@@ -1131,6 +1189,12 @@ public class DecoderFactory
             case TETRA:
                 filters.add(new TetraMessageFilterSet());
                 break;
+            case YSF:
+                filters.add(new YSFMessageFilter());
+                break;
+            case DPMR:
+                filters.add(new DPMRMessageFilter());
+                break;
             default:
                 break;
         }
@@ -1173,6 +1237,10 @@ public class DecoderFactory
                 return new DecodeConfigP25Phase2();
             case TETRA:
                 return new DecodeConfigTetra();
+            case YSF:
+                return new DecodeConfigYSF();
+            case DPMR:
+                return new DecodeConfigDPMR();
             default:
                 throw new IllegalArgumentException("DecodeConfigFactory - unknown decoder type [" + decoder + "]");
         }
@@ -1213,11 +1281,13 @@ public class DecoderFactory
                     DecodeConfigLTRNet originalLTRNet = (DecodeConfigLTRNet)config;
                     DecodeConfigLTRNet copyLTRNet = new DecodeConfigLTRNet();
                     copyLTRNet.setMessageDirection(originalLTRNet.getMessageDirection());
+                    copyLTRNet.setBandwidth(originalLTRNet.getBandwidth());
                     return copyLTRNet;
                 case LTR:
                     DecodeConfigLTRStandard originalLTRStandard = (DecodeConfigLTRStandard)config;
                     DecodeConfigLTRStandard copyLTRStandard = new DecodeConfigLTRStandard();
                     copyLTRStandard.setMessageDirection(originalLTRStandard.getMessageDirection());
+                    copyLTRStandard.setBandwidth(originalLTRStandard.getBandwidth());
                     return copyLTRStandard;
                 case MPT1327:
                     DecodeConfigMPT1327 originalMPT = (DecodeConfigMPT1327)config;
@@ -1226,6 +1296,7 @@ public class DecoderFactory
                     copyMPT.setChannelMapName(originalMPT.getChannelMapName());
                     copyMPT.setSync(originalMPT.getSync());
                     copyMPT.setTrafficChannelPoolSize(originalMPT.getTrafficChannelPoolSize());
+                    copyMPT.setBandwidth(originalMPT.getBandwidth());
                     return copyMPT;
                 case NBFM:
                     DecodeConfigNBFM origNBFM = (DecodeConfigNBFM)config;
@@ -1271,6 +1342,14 @@ public class DecoderFactory
                     copyTetra.setIgnoreDataCalls(((DecodeConfigTetra)config).isIgnoreDataCalls());
                     copyTetra.setIgnoreEncryptedCalls(((DecodeConfigTetra)config).isIgnoreEncryptedCalls());
                     return copyTetra;
+                case YSF:
+                    DecodeConfigYSF copyYSF = new DecodeConfigYSF();
+                    transferJMBESettings((DecodeConfigYSF)config, copyYSF);
+                    return copyYSF;
+                case DPMR:
+                    DecodeConfigDPMR copyDPMR = new DecodeConfigDPMR();
+                    transferJMBESettings((DecodeConfigDPMR)config, copyDPMR);
+                    return copyDPMR;
                 case P25_PHASE1:
                     DecodeConfigP25Phase1 originalP25P1 = (DecodeConfigP25Phase1)config;
                     DecodeConfigP25Phase1 copyP25P1 = new DecodeConfigP25Phase1();
@@ -1303,9 +1382,12 @@ public class DecoderFactory
                     copyMoto.setObtBaseFrequency(originalMoto.getObtBaseFrequency());
                     copyMoto.setObtSpacing(originalMoto.getObtSpacing());
                     copyMoto.setObtOffset(originalMoto.getObtOffset());
+                    copyMoto.setSite(originalMoto.getSite());
                     return copyMoto;
                 case PASSPORT:
-                    return new DecodeConfigPassport();
+                    DecodeConfigPassport copyPassport = new DecodeConfigPassport();
+                    copyPassport.setBandwidth(((DecodeConfigPassport)config).getBandwidth());
+                    return copyPassport;
                 case EDACS:
                     DecodeConfigEDACS originalEDACS = (DecodeConfigEDACS)config;
                     DecodeConfigEDACS copyEDACS = new DecodeConfigEDACS();

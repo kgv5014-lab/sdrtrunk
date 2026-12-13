@@ -43,6 +43,8 @@ public class IdentifierEditorFactory
         {
             case DCS:
                 return new DcsEditor();
+            case CALLSIGN:
+                return new CallsignEditor();
             case ESN:
                 return new EsnEditor();
             case LOJACK:
@@ -70,6 +72,7 @@ public class IdentifierEditorFactory
             case RADIO_ID_RANGE:
                 return new RadioIdRangeEditor(settings);
             case TALKGROUP:
+            case DMR_TIMESLOT_TALKGROUP:
                 return new TalkgroupEditor(settings);
             case TALKGROUP_RANGE:
                 return new TalkgroupRangeEditor(settings);

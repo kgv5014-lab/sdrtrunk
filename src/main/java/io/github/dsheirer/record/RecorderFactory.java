@@ -26,6 +26,8 @@ import io.github.dsheirer.module.decode.edacs.DecodeConfigEDACS;
 import io.github.dsheirer.module.decode.edacs.EDACSProVoiceCallSequenceRecorder;
 import io.github.dsheirer.module.decode.edacs.type.VoiceMode;
 import io.github.dsheirer.module.decode.nxdn.audio.NXDNCallSequenceRecorder;
+import io.github.dsheirer.module.decode.dpmr.audio.DPMRCallSequenceRecorder;
+import io.github.dsheirer.module.decode.ysf.audio.YSFCallSequenceRecorder;
 import io.github.dsheirer.module.decode.p25.audio.P25P1CallSequenceRecorder;
 import io.github.dsheirer.module.decode.p25.audio.P25P2CallSequenceRecorder;
 import io.github.dsheirer.settings.Settings;
@@ -123,6 +125,14 @@ public class RecorderFactory
                                 recorderModules.add(new NXDNCallSequenceRecorder(settings, frequency,
                                         channel.getSystem(), channel.getSite()));
                                 break;
+                            case YSF:
+                                recorderModules.add(new YSFCallSequenceRecorder(settings, frequency,
+                                    channel.getSystem(), channel.getSite()));
+                                break;
+                            case DPMR:
+                                recorderModules.add(new DPMRCallSequenceRecorder(settings, frequency,
+                                    channel.getSystem(), channel.getSite()));
+                                break;
                             case P25_PHASE1:
                                 recorderModules.add(new P25P1CallSequenceRecorder(settings, frequency,
                                     channel.getSystem(), channel.getSite()));
@@ -154,6 +164,14 @@ public class RecorderFactory
                             case NXDN:
                                 recorderModules.add(new NXDNCallSequenceRecorder(settings, frequency,
                                         channel.getSystem(), channel.getSite()));
+                                break;
+                            case YSF:
+                                recorderModules.add(new YSFCallSequenceRecorder(settings, frequency,
+                                    channel.getSystem(), channel.getSite()));
+                                break;
+                            case DPMR:
+                                recorderModules.add(new DPMRCallSequenceRecorder(settings, frequency,
+                                    channel.getSystem(), channel.getSite()));
                                 break;
                             case P25_PHASE1:
                                 recorderModules.add(new P25P1CallSequenceRecorder(settings, frequency,

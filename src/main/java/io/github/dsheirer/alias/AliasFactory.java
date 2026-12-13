@@ -25,6 +25,8 @@ import io.github.dsheirer.alias.action.script.ScriptAction;
 import io.github.dsheirer.alias.id.AliasID;
 import io.github.dsheirer.alias.id.broadcast.BroadcastChannel;
 import io.github.dsheirer.alias.id.dcs.Dcs;
+import io.github.dsheirer.alias.id.follow.DoNotFollow;
+import io.github.dsheirer.alias.id.callsign.Callsign;
 import io.github.dsheirer.alias.id.esn.Esn;
 import io.github.dsheirer.alias.id.legacy.mobileID.Min;
 import io.github.dsheirer.alias.id.legacy.siteID.SiteID;
@@ -39,6 +41,7 @@ import io.github.dsheirer.alias.id.radio.TetraRadio;
 import io.github.dsheirer.alias.id.record.Record;
 import io.github.dsheirer.alias.id.status.UnitStatusID;
 import io.github.dsheirer.alias.id.status.UserStatusID;
+import io.github.dsheirer.alias.id.talkgroup.DMRTimeslotTalkgroup;
 import io.github.dsheirer.alias.id.talkgroup.NXDNTypeDTalkgroup;
 import io.github.dsheirer.alias.id.talkgroup.NXDNTypeDTalkgroupRange;
 import io.github.dsheirer.alias.id.talkgroup.P25FullyQualifiedTalkgroup;
@@ -69,6 +72,8 @@ public class AliasFactory
                 Dcs copyDcs = new Dcs();
                 copyDcs.setDCSCode(originalDcs.getDCSCode());
                 return copyDcs;
+            case CALLSIGN:
+                return new Callsign(((Callsign)id).getCallsign());
             case ESN:
                 Esn originalESN = (Esn)id;
                 Esn copyESN = new Esn();
@@ -150,6 +155,8 @@ public class AliasFactory
                     originalRadioRange.getMaxRadio());
                 copyRadioRange.setOverlap(originalRadioRange.overlapProperty().get());
                 return copyRadioRange;
+            case DO_NOT_FOLLOW:
+                return new DoNotFollow();
             case RECORD:
                 return new Record();
             case SITE:
@@ -163,6 +170,12 @@ public class AliasFactory
                 copyUserStatusID.setStatus(originalUserStatusID.getStatus());
                 copyUserStatusID.setOverlap(originalUserStatusID.overlapProperty().get());
                 return copyUserStatusID;
+            case DMR_TIMESLOT_TALKGROUP:
+                DMRTimeslotTalkgroup originalTimeslotTalkgroup = (DMRTimeslotTalkgroup)id;
+                DMRTimeslotTalkgroup copyTimeslotTalkgroup = new DMRTimeslotTalkgroup(originalTimeslotTalkgroup.getValue(),
+                    originalTimeslotTalkgroup.getTimeslot());
+                copyTimeslotTalkgroup.setOverlap(originalTimeslotTalkgroup.overlapProperty().get());
+                return copyTimeslotTalkgroup;
             case TALKGROUP:
                 Talkgroup originalTalkgroup = (Talkgroup)id;
                 Talkgroup copyTalkgroup = new Talkgroup(originalTalkgroup.getProtocol(), originalTalkgroup.getValue());
@@ -242,6 +255,7 @@ public class AliasFactory
         copy.setColor(original.getColor());
         copy.setIconName(original.getIconName());
         copy.setRecordable(original.isRecordable());
+        copy.setDoNotFollow(original.isDoNotFollow());
         return copy;
     }
 

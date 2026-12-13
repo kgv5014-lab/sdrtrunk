@@ -37,6 +37,8 @@ public enum TalkgroupFormat
         "<html>APCO25 talkgroup valid range is 0 to 65,535"),
     DMR("********", 0, 0xFFFFFF, "0 to 16,777,215",
         "<html>DMR talkgroup valid range is 0 to 16,777,215"),
+    DPMR("********", 0, 0xFFFFFF, "0 to 16,777,215",
+        "<html>dPMR address valid range is 0 to 16,777,215"),
     EDACS("*****", 0, 0xFFFF, "0 to 65,535",
         "<html>EDACS talkgroup valid range is 0 to 65,535"),
     FLEETSYNC("###-####", 0, 0x7FFFFF, "001-0001 to 127-8192",
@@ -57,6 +59,8 @@ public enum TalkgroupFormat
         "Passport valid value range is 1-65,535"),
     TETRA("********", 0, 0xFFFFFF, "0 to 16,777,215",
         "<html>TETRA GSSI valid range is 0 to 16,777,215"),
+    YSF("***", 0, 127, "0 to 127",
+        "YSF Digital Group ID (DG-ID) valid range is 0 to 127"),
     UNKNOWN("********", 1, 0xFFFFFF, "1 to 16,777,215",
         "Unknown protocol valid value range is 1-16,777,215");
 
@@ -152,8 +156,12 @@ public enum TalkgroupFormat
                 return NXDN;
             case PASSPORT:
                 return PASSPORT;
+            case DPMR:
+                return DPMR;
             case TETRA:
                 return TETRA;
+            case YSF:
+                return YSF;
             default:
                 return UNKNOWN;
         }

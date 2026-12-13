@@ -155,7 +155,9 @@ public class TalkgroupFormatSettings extends AbstractSettings
             case NXDN:
             case PASSPORT:
             case POCSAG:
+            case DPMR:
             case TETRA:
+            case YSF:
             case UNKNOWN:
                 return IntegerFormat.DECIMAL;
             default:
@@ -184,7 +186,9 @@ public class TalkgroupFormatSettings extends AbstractSettings
             case NXDN:
             case PASSPORT:
             case POCSAG:
+            case DPMR:
             case TETRA:
+            case YSF:
             case UNKNOWN:
                 return IntegerFormat.DECIMAL_HEXADECIMAL;
             default:
@@ -201,6 +205,7 @@ public class TalkgroupFormatSettings extends AbstractSettings
             case MDC1200:
             case PASSPORT:
             case POCSAG:
+            case YSF:
                 return false;
             case AM:
             case APCO25:
@@ -213,6 +218,7 @@ public class TalkgroupFormatSettings extends AbstractSettings
             case MOTOROLA_TYPE_II:
             case NBFM:
             case NXDN:
+            case DPMR:
             case TETRA:
                 return true;
             case UNKNOWN:
@@ -350,9 +356,15 @@ public class TalkgroupFormatSettings extends AbstractSettings
             case NXDN:
                 return NXDNTalkgroupFormatter.format(talkgroupIdentifier, getTalkgroupFormat(Protocol.NXDN),
                         isTalkgroupFixedWidth(Protocol.NXDN));
+            case DPMR:
+                return DMRTalkgroupFormatter.format(talkgroupIdentifier, getTalkgroupFormat(Protocol.DPMR),
+                    isTalkgroupFixedWidth(Protocol.DPMR));
             case TETRA:
                 return DMRTalkgroupFormatter.format(talkgroupIdentifier, getTalkgroupFormat(Protocol.TETRA),
                     isTalkgroupFixedWidth(Protocol.TETRA));
+            case YSF:
+                return AnalogTalkgroupFormatter.format(talkgroupIdentifier, getTalkgroupFormat(Protocol.YSF),
+                    isTalkgroupFixedWidth(Protocol.YSF));
             case PASSPORT:
                 return PassportTalkgroupFormatter.format(talkgroupIdentifier, getTalkgroupFormat(Protocol.PASSPORT),
                     isTalkgroupFixedWidth(Protocol.PASSPORT));
@@ -411,6 +423,9 @@ public class TalkgroupFormatSettings extends AbstractSettings
             case POCSAG:
                 return PagerCapcodeFormatter.format(radioIdentifier.getValue(),
                     getTalkgroupFormat(radioIdentifier.getProtocol()), isTalkgroupFixedWidth(radioIdentifier.getProtocol()));
+            case DPMR:
+                return DMRTalkgroupFormatter.format(radioIdentifier, getTalkgroupFormat(Protocol.DPMR),
+                    isTalkgroupFixedWidth(Protocol.DPMR));
             case TETRA:
                 return DMRTalkgroupFormatter.format(radioIdentifier, getTalkgroupFormat(Protocol.TETRA),
                     isTalkgroupFixedWidth(Protocol.TETRA));

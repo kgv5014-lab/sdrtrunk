@@ -3,6 +3,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/DSheirer/sdrtrunk?label=release)](https://github.com/DSheirer/sdrtrunk/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/DSheirer/sdrtrunk/total)](https://github.com/DSheirer/sdrtrunk/releases)
 [![License](https://img.shields.io/github/license/DSheirer/sdrtrunk)](LICENSE)
+[![Plumber Score](https://score.getplumber.io/github.com/DSheirer/sdrtrunk.svg)](https://score.getplumber.io/github.com/DSheirer/sdrtrunk)
 [![Discord](https://img.shields.io/badge/chat-on%20Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/HJQaKYE)
 [![support-google_groups-blue](https://img.shields.io/badge/support-google_groups-blue)](https://groups.google.com/g/sdrtrunk)
 
@@ -13,8 +14,10 @@ A cross-platform java application for decoding, monitoring, recording and stream
 [![Decoder: APCO25 Phase 1](https://img.shields.io/badge/Decoder-APCO25%20Phase%201-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#p25-phase-1)
 [![Decoder: APCO25 Phase 2](https://img.shields.io/badge/Decoder-APCO25%20Phase%202-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#p25-phase-2)
 [![Decoder: DMR](https://img.shields.io/badge/Decoder-DMR-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#dmr)
+[![Decoder: dPMR](https://img.shields.io/badge/Decoder-dPMR-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#dpmr)
 [![Decoder: NXDN](https://img.shields.io/badge/Decoder-NXDN-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#nxdn)
 [![Decoder: TETRA](https://img.shields.io/badge/Decoder-TETRA-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#tetra)
+[![Decoder: Yaesu System Fusion](https://img.shields.io/badge/Decoder-Yaesu%20System%20Fusion%20(YSF)-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#yaesu-system-fusion-ysf)
 [![Decoder: EDACS Extended Addressing](https://img.shields.io/badge/Decoder-EDACS%20Extended%20Addressing-blue)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#edacs-extended-addressing)
 [![Decoder: Motorola Type II](https://img.shields.io/badge/Decoder-Motorola%20Type%20II-orange)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#motorola-type-ii)
 [![Decoder: MPT-1327](https://img.shields.io/badge/Decoder-MPT--1327-orange)](https://github.com/DSheirer/sdrtrunk/wiki/Playlist-Editor#mpt-1327)
@@ -89,3 +92,13 @@ files plus a `SHA256SUMS` checksum file.
 If the workflow fails part way through, fix the problem and re-run it from the Actions tab. It resumes from the
 draft release left behind. It won't modify a release that has already been published. To rebuild a published
 release, delete the release and the tag on GitHub, then push the tag again.
+
+## Updating Workflow Actions (Maintainers)
+`.github/workflows/actions.lock` records the commit of every action the workflows use (GitHub's
+[workflow dependency lockfile](https://docs.github.com/en/actions/how-tos/secure-your-work/lock-workflow-dependencies)).
+When a workflow gains, drops or changes a `uses:` line, refresh it with the `actions-lock` GitHub CLI extension
+and commit it with the workflow change:
+```
+gh extension install github/gh-actions-lock
+gh actions-lock
+```

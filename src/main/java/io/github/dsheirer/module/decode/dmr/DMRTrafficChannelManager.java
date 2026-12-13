@@ -96,6 +96,7 @@ public class DMRTrafficChannelManager extends TrafficChannelManager implements I
     public static final String CHANNEL_START_REJECTED = " REJECTED - NO TUNER";
     public static final String DATA_CALL_IGNORED = "DATA CALL IGNORED";
     public static final String ENCRYPTED_CALL_IGNORED = "ENCRYPTED CALL IGNORED";
+    public static final String DO_NOT_FOLLOW = "DO NOT FOLLOW";
     public static final String MAX_TRAFFIC_CHANNELS_EXCEEDED = "MAX TRAFFIC CHANNELS EXCEEDED";
     public static final String NO_FREQUENCY = "NO FREQUENCY - CHECK PLAYLIST CHANNEL CONFIG LSN CHANNEL MAP";
     public static final long EVENT_TIME_STALE_THRESHOLD = 5000; //5 seconds
@@ -229,6 +230,7 @@ public class DMRTrafficChannelManager extends TrafficChannelManager implements I
     private @NonNull Channel createTrafficChannel(DecodeConfigDMR decodeConfig)
     {
         Channel trafficChannel = new Channel("T-" + mParentChannel.getName(), ChannelType.TRAFFIC);
+        trafficChannel.setParentChannel(mParentChannel);
         trafficChannel.setAliasListName(mParentChannel.getAliasListName());
         trafficChannel.setSystem(mParentChannel.getSystem());
         trafficChannel.setSite(mParentChannel.getSite());
@@ -508,6 +510,23 @@ public class DMRTrafficChannelManager extends TrafficChannelManager implements I
                         event.setDetails(event.getDetails() + " - " + ENCRYPTED_CALL_IGNORED);
                     }
 
+                    calls().tally(callKey, newCall, CallOutcome.ENCRYPTED);
+                    broadcast(event);
+                    return;
+                }
+
+                if(isDoNotFollow(identifierCollection.getToIdentifier()))
+                {
+                    if(event.getDetails() == null)
+                    {
+                        event.setDetails(DO_NOT_FOLLOW);
+                    }
+                    else if(!event.getDetails().endsWith(DO_NOT_FOLLOW))
+                    {
+                        event.setDetails(event.getDetails() + " - " + DO_NOT_FOLLOW);
+                    }
+
+                    calls().tally(callKey, newCall, CallOutcome.IGNORED);
                     broadcast(event);
                     return;
                 }

@@ -1,0 +1,34 @@
+# Status of SDRTrunk Plus
+
+Kept current by the coordinator after each merge.
+
+## Where things are (2026-12-14)
+
+- **Repository:** `E:\SDR-Stuff\FreshSDRTrunk\BUILD\sdrtrunk`, branch `master`. Remotes: `origin` =
+  `kgv5014-lab/sdrtrunk` (public fork, pushed on the user's word), `upstream` = `DSheirer/sdrtrunk` (fetch only).
+  Hooks: `core.hooksPath = tools/git-hooks` (pre-push guard for personal files).
+- **Live SDRTrunk:** `build\image` of this checkout, built by `update-sdrtrunk-plus.bat`.
+- **Live transcriber:** `E:\SDR-Stuff\sdrtrunk-transcriber` (not a git folder; personal files live there). Updated
+  from `transcriber/` by the same updater.
+- **Upstream:** merged up to DSheirer/sdrtrunk `9fbbbbe2` (2026-12-13, PR #116).
+
+## Move to local-first (2026-12-14)
+
+Until now changes were made in claude.ai Project threads that pushed to GitHub (PRs up to #116). On 2026-12-14:
+
+- the local clone was fast-forwarded from 2026-12-04 to GitHub's `759c3acd`;
+- code that lived only in the running transcriber folder was brought in: `compare_models.py` /
+  `compare-models.bat` on `master`; the overnight second look (`second_look.py`, `second-look.bat`, two tests) on
+  branch `parked/second-look` because it no longer imports on current code (task S4);
+- `transcriber/.gitignore` now lists every personal file, `tools/git-hooks/pre-push` refuses pushes containing one;
+- the updater builds this PC's commits and takes GitHub's only by fast-forward.
+
+The live transcriber still runs the code from before these commits; the user deploys with
+`update-sdrtrunk-plus.bat` when convenient.
+
+## Test baseline
+
+- **Transcriber** (master `d3c320fb`, run with the live `.venv`): 722 tests, 721 passed, 1 failed
+  (`test_checker.py::test_checker_hides_whisper_until_typed_and_scores_it`, task S2; fails on GitHub's master too),
+  about 2 minutes.
+- **Java:** not yet measured (task S1).

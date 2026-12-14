@@ -1,7 +1,9 @@
 # One-click update for SDRTrunk Plus, started by update-sdrtrunk-plus.bat.
 #
 # 1. Waits until SDRTrunk and the transcriber are closed (or closes them when asked).
-# 2. Gets the latest code from GitHub (git fetch + fast-forward, never overwrites local edits).
+# 2. Uses the code in this folder's git repository, which is where changes are made and committed. When GitHub
+#    has commits this PC lacks, it takes them first (fast-forward only); commits made on this PC are kept, and
+#    without internet it builds what is here. Uncommitted edits stop the update.
 # 3. Builds SDRTrunk (gradlew runtimeZipCurrent). The old program is kept in sdrtrunk-previous-image
 #    next to this folder and put back if the build fails.
 # 4. Copies the new transcriber files into the transcriber folder. Settings and data are never copied
@@ -159,23 +161,33 @@ while ($running = @(Get-RunningPrograms)) {
 }
 Note 'All closed.'
 
-Step 'Getting the latest code from GitHub'
+Step 'Getting the code (commits on this PC, plus any new ones on GitHub)'
 Push-Location $repo
 $changed = git status --porcelain --untracked-files=no
 if ($changed) {
-    Note 'These files were edited on this PC:'
+    Note 'These files were edited on this PC and not committed:'
     $changed | ForEach-Object { Note "  $_" }
     Stop-Update 'The update stopped so it does not overwrite them. Nothing was changed.'
 }
-$old = (git rev-parse HEAD).Trim()
-git fetch origin $Branch
-if ($LASTEXITCODE -ne 0) { Stop-Update 'Could not reach GitHub. Check the internet connection. Nothing was changed.' }
 if ((git rev-parse --abbrev-ref HEAD).Trim() -ne $Branch) {
     git checkout $Branch
     if ($LASTEXITCODE -ne 0) { Stop-Update "Could not switch to the $Branch branch. Nothing was changed." }
 }
-git merge --ff-only "origin/$Branch"
-if ($LASTEXITCODE -ne 0) { Stop-Update "This PC has its own commits on $Branch, so the update stopped. Nothing was changed." }
+$old = (git rev-parse HEAD).Trim()
+git fetch origin $Branch
+if ($LASTEXITCODE -ne 0) {
+    Note 'Could not reach GitHub, so this builds the code already on this PC.'
+} else {
+    $behind = [int](git rev-list --count "HEAD..origin/$Branch")
+    $ahead = [int](git rev-list --count "origin/$Branch..HEAD")
+    if ($ahead -gt 0) { Note "This PC has $ahead commit(s) not on GitHub yet; they are kept." }
+    if ($behind -gt 0 -and $ahead -eq 0) {
+        git merge --ff-only "origin/$Branch"
+        if ($LASTEXITCODE -ne 0) { Stop-Update "Could not take the new commits from GitHub. Nothing was changed." }
+    } elseif ($behind -gt 0) {
+        Stop-Update "GitHub and this PC both have new commits on $Branch. Ask the coordinator session to merge them first. Nothing was changed."
+    }
+}
 $new = (git rev-parse HEAD).Trim()
 
 if ($old -eq $new) {

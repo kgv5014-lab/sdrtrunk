@@ -26,6 +26,14 @@ Until now changes were made in claude.ai Project threads that pushed to GitHub (
 The live transcriber still runs the code from before these commits; the user deploys with
 `update-sdrtrunk-plus.bat` when convenient.
 
+## Evaluations (2026-12-14)
+
+Read-only reports, each checked by a second reviewer: `docs/plans/E1-performance.md` (CPU and memory),
+`docs/plans/E2-accuracy.md` (transcription accuracy), `docs/plans/E3-port-feasibility.md` (Java to Rust/C++). Main
+points: the watchdog's PowerShell check costs about 14% of a core around the clock; SDRTrunk drops samples on all
+dongles at once on busy days (cause to be measured: paging, CPU contention); Whisper is already set up right for
+the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are on the board.
+
 ## Test baseline
 
 - **Transcriber** (master `d3c320fb`, run with the live `.venv`): 722 tests, 721 passed, 1 failed

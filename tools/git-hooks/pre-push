@@ -1,0 +1,48 @@
+#!/bin/sh
+# Refuses a push to GitHub that would publish a personal file.
+#
+# The fork is public and git keeps every file ever committed, so this looks at every file touched by
+# every commit being pushed (not only the newest state). A path is personal when it matches the
+# .gitignore rules (transcriber/.gitignore lists your settings, lists, recordings, backups and logs).
+# Paths that GitHub's master already has are allowed (upstream SDRTrunk tracks a few such files).
+#
+# Turned on by: git config core.hooksPath tools/git-hooks
+# Only when you are sure: git push --no-verify skips it.
+
+remote="$1"
+zero=0000000000000000000000000000000000000000
+bad=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue                      # deleting a branch
+    if [ "$remote_sha" = "$zero" ]; then
+        range="$local_sha --not --remotes=$remote"              # new branch: what GitHub lacks
+    else
+        range="$remote_sha..$local_sha"
+    fi
+    paths=$(git log --format= --name-only --no-renames $range | sort -u)
+    [ -z "$paths" ] && continue
+    hits=$(printf '%s\n' "$paths" | git check-ignore --no-index --stdin)
+    for p in $hits; do
+        if git cat-file -e "$remote/HEAD:$p" 2>/dev/null || git cat-file -e "$remote/master:$p" 2>/dev/null; then
+            continue
+        fi
+        bad="$bad
+  $p   (in $local_ref)"
+    done
+    # Big files are almost always recordings or databases.
+    big=$(git rev-list --objects $range | git cat-file --batch-check='%(objecttype) %(objectsize) %(rest)' |
+          awk '$1 == "blob" && $2 > 5000000 {print $3}' | sort -u)
+    for p in $big; do
+        bad="$bad
+  over 5 MB: $p   (in $local_ref)"
+    done
+done
+
+if [ -n "$bad" ]; then
+    echo "" >&2
+    echo "PUSH REFUSED: these commits contain personal files (or very large ones):$bad" >&2
+    echo "" >&2
+    echo "Nothing was sent. Remove them from those commits (not just the latest one) before pushing." >&2
+    exit 1
+fi
+exit 0

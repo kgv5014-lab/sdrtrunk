@@ -10,3 +10,32 @@ places.csv
 places-geo.json
 transcriber.log*
 watchdog.lock
+
+# Personal files: your settings, lists, recordings, backups and logs. They stay on this PC and are
+# never committed. tools/git-hooks/pre-push refuses a push that contains any path matching these rules.
+corrections.csv
+paging_tones.csv
+address-ranges.json
+idx.txt
+vocabulary*.txt
+!vocabulary.example.txt
+*.bak*
+backup-*/
+startup-backup/
+ab-samples/
+blank-samples/
+audio-cleanup-test/
+511pa-probe/
+*.flag
+*.lock
+*.log
+*.log.*
+watchdog-status.json
+control-result.txt
+*.wav
+*.mp3
+*.m4a
+*.db
+*.db-*
+*.sqlite
+.env

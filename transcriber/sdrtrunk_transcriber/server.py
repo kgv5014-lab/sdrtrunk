@@ -304,23 +304,29 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         log.info("Listening for SDRTrunk uploads at http://%s:%d/api/call-upload",
                  config.server.host, config.server.port)
         yield
-        worker.stop()
-        recordings.stop()
+        # Each stops after the work in hand; what was still waiting is picked up from the call log at the
+        # next start. The phone alerts go last, as the others may still send one.
+        stopped = [worker.stop(), recordings.stop()]
         if aircraft:
-            aircraft.stop()
+            stopped.append(aircraft.stop())
         if traffic:
             traffic.stop()
         if history:
-            history.stop()
+            stopped.append(history.stop())
         if map_worker:
-            map_worker.stop()
-        if alerter:
-            alerter.stop()
+            stopped.append(map_worker.stop())
         if summarizer:
-            summarizer.stop()
+            stopped.append(summarizer.stop())
         if recaps:
-            recaps.stop()
-        db.close()
+            stopped.append(recaps.stop())
+        if alerter:
+            stopped.append(alerter.stop())
+        if all(stopped):
+            db.close()
+        else:
+            # A worker still busy (an Ollama answer, say) would fail on a closed call log; the program
+            # closes it on exit instead, and what that worker didn't save is done again at the next start.
+            log.warning("Leaving the call log open for the work still in hand")
 
     app = FastAPI(title="SDRTrunk transcriber", lifespan=lifespan)
     app.add_middleware(_CompressText)

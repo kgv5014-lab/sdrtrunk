@@ -48,10 +48,16 @@ class HistoryKeeper:
         self._thread = threading.Thread(target=self._run, name="incident-history", daemon=True)
         self._thread.start()
 
-    def stop(self, timeout: float = 10):
+    def stop(self, timeout: float = 10) -> bool:
+        """True once the thread has ended."""
         self._stop.set()
-        if self._thread:
-            self._thread.join(timeout)
+        if self._thread is None:
+            return True
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            log.warning("Incident history: still busy %g s after being asked to stop", timeout)
+            return False
+        return True
 
     def _run(self):
         while not self._stop.is_set():

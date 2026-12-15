@@ -119,8 +119,17 @@ class Alerter:
             log.warning("Phone alerts: set [alerts] base_url to this PC's address in the ntfy app, "
                         "or an iPhone only sees alerts when the app is opened")
 
-    def stop(self):
+    def stop(self) -> bool:
+        """Sends the pings already handed off; any asked for afterwards are skipped (the alert itself is
+        saved, and the ntfy app shows it when opened). True when done."""
         self._pool.shutdown(wait=True)
+        return True
+
+    def _submit(self, fn, *args):
+        try:
+            self._pool.submit(fn, *args)
+        except RuntimeError:        # stopped: the transcriber is closing
+            log.info("Phone alerts: closing, so no ping was sent for this alert")
 
     def flush(self):
         """Test helper: waits for wake-up pings already handed off."""
@@ -203,9 +212,9 @@ class Alerter:
         self.db.add_alert(alert)
         log.info("Phone alert: %s: %s", title, message.replace("\n", " / "))
         if self.base_url and self.settings.wakeup_url:
-            self._pool.submit(self._wake, alert["id"])
+            self._submit(self._wake, alert["id"])
         if self.settings.bark_key:
-            self._pool.submit(self._bark, alert)
+            self._submit(self._bark, alert)
         return self.to_ntfy(alert)
 
     def _bark(self, alert: dict):

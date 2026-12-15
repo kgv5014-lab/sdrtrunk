@@ -200,7 +200,46 @@ class System:
         return {int(line.strip()) for line in out.stdout.splitlines() if line.strip().isdigit()}
 
     def sdrtrunk_processes(self) -> list[tuple[int, bool, str]] | None:
-        """(pid, responding, java.exe path) for each SDRTrunk running, or None if Windows didn't say."""
+        """(pid, responding, java.exe path) for each SDRTrunk running, or None if Windows didn't say.
+
+        Asking PowerShell (query_sdrtrunk) costs about 4 s of CPU, which every 30 s is a sixth of a core
+        taken from the radio. Only PowerShell can read a java program's command line, which is what tells
+        SDRTrunk apart from other java programs, but that is needed only when a java program has started
+        or stopped since it last asked. So this lists the java programs straight from Windows (no program
+        started, about 12 ms of CPU) and asks PowerShell only when that list changed, or when the quick
+        way doesn't work. With no java program at all, SDRTrunk isn't running, and PowerShell isn't asked.
+        "Not responding" is asked of SDRTrunk's window the same way PowerShell did."""
+        java = self.java_processes()
+        if java is not None:
+            if self._sdrtrunk_seen is not None and java == self._sdrtrunk_seen[0]:
+                found = [(pid, self.responding(pid), path) for pid, _, path in self._sdrtrunk_seen[1]]
+                if all(alive is not None for _, alive, _ in found):
+                    return found
+            elif not java:
+                self._sdrtrunk_seen = (java, [])
+                return []
+        found = self.query_sdrtrunk()
+        # Remembered only with the java list taken before asking, so any java program that started or
+        # stopped since then makes the next check ask PowerShell again.
+        self._sdrtrunk_seen = (java, found) if java is not None and found is not None else None
+        return found
+
+    # The java list and PowerShell's answer at the last time PowerShell was asked, or None.
+    _sdrtrunk_seen = None
+
+    def java_processes(self) -> dict[int, int | None] | None:
+        """{pid: start time} of every java.exe and javaw.exe running, or None when Windows can't be asked
+        this way (then PowerShell is). The start time tells a new program from an old one with the same
+        pid; it is None for a program Windows won't open."""
+        return win32_processes(("java.exe", "javaw.exe"))
+
+    def responding(self, pid: int) -> bool | None:
+        """False when this program's window is "Not responding", as PowerShell's Get-Process says it;
+        True with no window (SDRTrunk with no window). None when Windows can't be asked this way."""
+        return win32_responding(pid)
+
+    def query_sdrtrunk(self) -> list[tuple[int, bool, str]] | None:
+        """Asks PowerShell which java programs are SDRTrunk (about 4 s of CPU)."""
         try:
             out = subprocess.run(["powershell", "-NoProfile", "-Command", SDRTRUNK_QUERY],
                                  capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
@@ -316,6 +355,131 @@ def port_listened(netstat: str, port: int) -> bool:
                 and parts[1].rsplit(":", 1)[-1] == str(port):
             return True
     return False
+
+
+_WIN32 = []
+
+
+def _win32():
+    """The few Windows calls the quick SDRTrunk check needs (ctypes, part of Python), or None when they
+    can't be loaded (not Windows). Loaded once, into their own library objects, so the argument types set
+    here don't change those of anything else in this process that uses ctypes.windll."""
+    if _WIN32:
+        return _WIN32[0]
+    api = None
+    if os.name == "nt":
+        try:
+            api = _load_win32()
+        except (OSError, AttributeError):
+            log.warning("Windows calls for the quick SDRTrunk check couldn't be loaded; asking PowerShell")
+    _WIN32.append(api)
+    return api
+
+
+def _load_win32():
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for name in ("Process32FirstW", "Process32NextW"):
+        getattr(kernel32, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+        getattr(kernel32, name).restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                                           wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+    return {"ctypes": ctypes, "wintypes": wintypes, "kernel32": kernel32, "user32": user32,
+            "ProcessEntry": ProcessEntry, "enum_proc": enum_proc}
+
+
+def win32_processes(images) -> dict[int, int | None] | None:
+    """{pid: start time} of every process with one of these file names, straight from Windows (no
+    program started). None when Windows can't be asked this way."""
+    api = _win32()
+    if api is None:
+        return None
+    ctypes, wintypes, kernel32 = api["ctypes"], api["wintypes"], api["kernel32"]
+    wanted = {image.lower() for image in images}
+    snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == ctypes.c_void_p(-1).value:  # INVALID_HANDLE_VALUE
+        return None
+    pids = []
+    try:
+        entry = api["ProcessEntry"]()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+        if not more:
+            return None
+        while more:
+            if entry.szExeFile.lower() in wanted:
+                pids.append(int(entry.th32ProcessID))
+            more = kernel32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snap)
+    found = {}
+    for pid in pids:
+        started = None
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if handle:
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                    started = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+            finally:
+                kernel32.CloseHandle(handle)
+        found[pid] = started
+    return found
+
+
+def win32_responding(pid: int) -> bool | None:
+    """What PowerShell's (Get-Process).Responding says, worked out the same way (.NET's Process class):
+    the program's main window is the first visible top-level window it owns that has no owner window; with
+    none it is responding; otherwise it is responding if that window takes a do-nothing message within 5 s
+    (SendMessageTimeout with SMTO_ABORTIFHUNG). None when Windows can't be asked this way."""
+    api = _win32()
+    if api is None:
+        return None
+    ctypes, wintypes, user32 = api["ctypes"], api["wintypes"], api["user32"]
+    main = []
+
+    def each(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and not user32.GetWindow(hwnd, 4) and user32.IsWindowVisible(hwnd):  # GW_OWNER
+            main.append(hwnd)
+            return False
+        return True
+
+    user32.EnumWindows(api["enum_proc"](each), 0)
+    if not main:
+        return True
+    result = ctypes.c_size_t()
+    # WM_NULL, SMTO_ABORTIFHUNG, 5000 ms: what .NET sends.
+    return user32.SendMessageTimeoutW(main[0], 0, 0, 0, 0x2, 5000, ctypes.byref(result)) != 0
 
 
 def parse_sdrtrunk(text: str) -> list[tuple[int, bool, str]]:

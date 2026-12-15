@@ -531,3 +531,135 @@ def test_model_partly_on_the_cpu_is_unloaded_once_in_a_while():
     system.time += watchdog.OLLAMA_RELOAD_S
     run_checks(dog, system, 1)
     assert len(system.posted) == 2
+
+
+class QuickSystem(watchdog.System):
+    """The real System with Windows and PowerShell stood in for: counts the PowerShell queries."""
+
+    def __init__(self, java, answer, responding=None):
+        super().__init__()
+        self.java = java              # what the quick Windows list says: {pid: start time}, or None
+        self.answer = answer          # what PowerShell would say
+        self.windows = responding or {}
+        self.queries = 0
+
+    def java_processes(self):
+        return None if self.java is None else dict(self.java)
+
+    def responding(self, pid):
+        return self.windows.get(pid, True)
+
+    def query_sdrtrunk(self):
+        self.queries += 1
+        return None if self.answer is None else list(self.answer)
+
+
+def test_sdrtrunk_check_asks_powershell_only_when_the_java_programs_change():
+    system = QuickSystem({500: 1, 777: 2}, [(500, True, JAVA)])
+    assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert system.queries == 1  # first look: only PowerShell can tell which java is SDRTrunk
+    for _ in range(5):
+        assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert system.queries == 1  # same java programs: PowerShell isn't asked again
+
+    system.windows[500] = False  # SDRTrunk's window stops responding: seen without PowerShell
+    assert system.sdrtrunk_processes() == [(500, False, JAVA)]
+    assert system.queries == 1
+    system.windows[500] = True
+
+    system.java[901] = 3  # a second SDRTrunk (or any java program) starts: PowerShell is asked
+    system.answer = [(500, True, JAVA), (901, True, JAVA)]
+    assert len(system.sdrtrunk_processes()) == 2
+    assert system.queries == 2
+
+    del system.java[500], system.java[901]  # SDRTrunk closed, the other java program still runs
+    system.answer = []
+    assert system.sdrtrunk_processes() == []
+    assert system.sdrtrunk_processes() == []
+    assert system.queries == 3
+
+
+def test_a_new_program_with_an_old_pid_is_looked_at_again():
+    system = QuickSystem({500: 1}, [(500, True, JAVA)])
+    system.sdrtrunk_processes()
+    system.java = {500: 99}  # SDRTrunk ended and another java program got the same pid
+    system.answer = []
+    assert system.sdrtrunk_processes() == []
+    assert system.queries == 2
+
+
+def test_no_java_running_means_no_sdrtrunk_without_asking_powershell():
+    system = QuickSystem({}, [(500, True, JAVA)])
+    assert system.sdrtrunk_processes() == []
+    assert system.queries == 0
+    system.java = {500: 1}  # SDRTrunk started again
+    assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert system.queries == 1
+
+
+def test_powershell_is_asked_every_time_when_the_quick_way_does_not_work():
+    system = QuickSystem(None, [(500, True, JAVA)])  # e.g. not Windows, or the calls didn't load
+    for n in range(1, 4):
+        assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+        assert system.queries == n
+
+
+def test_powershell_failure_is_unknown_and_not_remembered():
+    system = QuickSystem({500: 1}, None)
+    assert system.sdrtrunk_processes() is None  # "unknown": not a failed check
+    system.answer = [(500, True, JAVA)]
+    assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert system.queries == 2
+
+
+def test_quick_check_falls_back_when_a_window_cannot_be_asked():
+    system = QuickSystem({500: 1}, [(500, True, JAVA)])
+    system.sdrtrunk_processes()
+    system.windows[500] = None
+    assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert system.queries == 2
+
+
+def test_powershell_query_runs_the_sdrtrunk_query(monkeypatch):
+    calls = []
+
+    class Done:
+        returncode, stdout = 0, f"500|True|{JAVA}\r\n"
+
+    def run(args, **_kwargs):
+        calls.append(args)
+        return Done()
+
+    monkeypatch.setattr(watchdog.subprocess, "run", run)
+    system = watchdog.System()
+    monkeypatch.setattr(system, "java_processes", lambda: {500: 1})
+    monkeypatch.setattr(system, "responding", lambda pid: True)
+    assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert system.sdrtrunk_processes() == [(500, True, JAVA)]
+    assert len(calls) == 1 and calls[0][0] == "powershell" and calls[0][-1] == watchdog.SDRTRUNK_QUERY
+
+
+def test_sdrtrunk_states_through_the_quick_check():
+    system = QuickSystem({500: 1}, [(500, True, JAVA)])
+    program = watchdog.SDRTrunk(system, BAT)
+    assert program.check() == "ok"
+    system.windows[500] = False
+    assert program.check() == "frozen"
+    system.java[600] = 2
+    system.answer = [(500, True, JAVA), (600, True, JAVA)]
+    assert program.check() == "doubled"
+    assert program.java_pids == [500, 600]
+    assert system.queries == 2
+
+
+def test_windows_process_list_and_window_check_on_this_pc():
+    """Reads only: lists this PC's python programs and asks about this test's own process."""
+    import os
+    import pytest
+    if os.name != "nt":
+        pytest.skip("Windows only")
+    found = watchdog.win32_processes(("python.exe", "pythonw.exe"))
+    assert found is not None and os.getpid() in found and found[os.getpid()]
+    assert watchdog.win32_responding(os.getpid()) is True  # no window of its own: responding
+    assert isinstance(watchdog.win32_processes(("no-such-program.exe",)), dict)

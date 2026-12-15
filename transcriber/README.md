@@ -330,10 +330,12 @@ After editing `places.csv` by hand, map earlier calls again with (from the same 
 
 **What a rebuild does.** A rebuild (after `fetch-places.bat`, the command above, or an update that changes
 how calls are placed) places only the calls of the last 30 days again; older incidents stay on the map and in
-History just as they were. It runs in the background and goes easy on the PC: after each call it rests about
-as long as that call took, and longer while Whisper has calls waiting, while new calls are still placed right
-away. Asking for a rebuild while one is running lets that one carry on, unless the street list changed since it
-began. To change how far back it goes, set `rebuild_days` under `[map]` in `config.toml` (`0` = every call,
+History just as they were. Older calls that were never placed (for example after an earlier full rebuild was cut
+short) are placed too, but only after the recent ones, and `fetch-places.bat` doesn't wait for them. It all runs
+in the background and goes easy on the PC: after each call it rests about as long as that call took, and longer
+while Whisper has calls waiting, while new calls are still placed right away (one that came in before its
+incident was placed again is looked at once more at the end). Asking for a rebuild while one is running lets
+that one carry on, unless the street list changed since it began. To change how far back it goes, set `rebuild_days` under `[map]` in `config.toml` (`0` = every call,
 which can take many hours on a big call log).
 
 Settings are under `[map]` in `config.toml`. The map page loads Leaflet and the map tiles from the

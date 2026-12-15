@@ -431,12 +431,13 @@ def test_new_calls_during_a_rebuild_dont_change_what_older_calls_join(tmp_path, 
 def test_a_second_request_while_the_worker_runs_carries_on(tmp_path, monkeypatch):
     from test_shutdown import log_calls, make_config
     db = Database(tmp_path / "calls.db")
-    log_calls(db, 150)
+    log_calls(db, 60)
     streets = Streets()
     streets._stamp = 1
     worker = MapWorker(make_config(tmp_path), db, streets, None)
     worker.backlog_rest = 0
-    worker.busy_pause_s = 0
+    # Asking whether Whisper is busy takes a moment (it waits for the call log), between two calls.
+    worker.busy = lambda: time.sleep(0.02) or False
 
     def process(call_id):
         time.sleep(0.003)

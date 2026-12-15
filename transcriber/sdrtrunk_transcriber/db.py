@@ -343,6 +343,10 @@ class Database:
         if "map_status" not in columns:
             # NULL: not looked at yet; none: no place heard; placed; unplaced: heard but not found.
             self._conn.execute("ALTER TABLE calls ADD COLUMN map_status TEXT")
+        # Calls the map hasn't looked at, by time (calls_to_map at every start; small once they are placed).
+        # Built once on an older call log (a second or two on ~500,000 calls).
+        self._conn.execute("CREATE INDEX IF NOT EXISTS calls_unmapped ON calls(status, call_time) "
+                           "WHERE map_status IS NULL")
         if "check_status" not in columns:
             # The self-check (selfcheck.py): ok, rechecked (a careful retry fixed it) or unsure, with
             # what looked wrong, and the first try's transcript when the retry replaced it.

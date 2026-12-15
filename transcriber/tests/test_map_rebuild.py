@@ -325,11 +325,14 @@ def test_a_new_call_log_needs_no_rebuild(tmp_path):
 
 
 def run_backlog(worker):
-    """Places the backlog as the worker thread does, in this thread."""
-    while worker._backlog:
+    """Places the backlog, then the older calls, as the worker thread does, in this thread."""
+    while worker._backlog or worker._older:
+        stream, calls = ("backlog", worker._backlog) if worker._backlog else ("older", worker._older)
         generation = worker._generation
-        worker._place(worker._backlog.popleft(), "backlog", generation)
-        worker._finish("backlog", generation)
+        worker._doing = stream
+        worker._place(calls.popleft(), stream, generation)
+        worker._finish(stream, generation)
+        worker._doing = None
 
 
 def log_at(db, t, transcript="Engine 1 on location"):
@@ -462,3 +465,101 @@ def test_a_second_request_while_the_worker_runs_carries_on(tmp_path, monkeypatch
         assert worker._rebuilding is False
     finally:
         assert worker.stop()
+
+
+# ---- second review of T11
+
+
+MVA = "Engine 41 respond to Route 22 at Freemansburg Ave for an MVA"
+
+
+def statuses(db, *ids):
+    return [db.get_call(c)["map_status"] for c in ids]
+
+
+def test_a_call_looked_at_again_hears_what_the_new_calls_heard(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    crash = log_call(db, MVA, now - 600)
+    worker._load_backlog()
+    assert list(worker._backlog) == [crash]
+    # New calls while the backlog waits: Engine 41 is sent to a fire, clears from it, then talks.
+    fire = log_call(db, "Engine 41 respond North 3rd and Northampton for a structure fire", now - 60)
+    available = log_call(db, "Engine 41 available", now - 30)
+    later = log_call(db, "Engine 41 on location", now)
+    for call_id in (fire, available, later):
+        worker._place(call_id)
+    assert worker._revisit == {later}
+
+    run_backlog(worker)
+    # As in time order: the unit had cleared from the fire, so its next call joins neither incident.
+    assert statuses(db, crash, fire, available, later) == ["placed", "placed", "follow-up", "none"]
+    by_nature = {i["nature"]: [c["id"] for c in i["calls"]] for i in db.incidents(hidden=True)}
+    assert by_nature == {"MVA": [crash], "Structure fire": [fire, available]}
+    assert worker._heard == {"live": [], "backlog": []}
+
+
+def test_calls_waiting_to_be_looked_at_again_survive_a_restart(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    crash = log_call(db, MVA, now - 600)
+    on_scene = log_call(db, "Engine 41 on location, two cars, one rollover", now - 300)
+    worker._load_backlog()
+    update = log_call(db, "Engine 41 to County, we have one patient, no entrapment", now)
+    worker._place(update)
+    assert worker._revisit == {update}
+    assert worker.stop()
+    assert db.get_call(update)["map_status"] is None        # the next start looks at it
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._backlog) == [crash, on_scene, update]
+    run_backlog(worker)
+    [incident] = worker.db.incidents(hidden=True)
+    assert [c["id"] for c in incident["calls"]] == [crash, on_scene, update]
+
+
+def test_never_placed_calls_across_the_window_line_end_up_together(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    cut = int(time.time()) - 30 * DAY
+    crash = log_call(db, MVA, cut - 300)                    # just before the line: an older call
+    on_scene = log_call(db, "Engine 41 on location, two cars, one rollover", cut + 120)
+    unrelated = log_call(db, "Engine 7 available", cut + 5 * 3600)
+    worker._load_backlog()
+    assert list(worker._backlog) == [on_scene, unrelated] and list(worker._older) == [crash]
+
+    run_backlog(worker)
+    assert statuses(db, crash, on_scene) == ["placed", "follow-up"]
+    [incident] = db.incidents(hidden=True)
+    assert [c["id"] for c in incident["calls"]] == [crash, on_scene]
+    assert worker._edge is None and worker._heard == {"live": [], "backlog": []}
+
+
+def test_a_restart_before_the_older_calls_are_done_keeps_the_calls_at_the_line(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    cut = int(time.time()) - 30 * DAY
+    crash = log_call(db, MVA, cut - 300)
+    on_scene = log_call(db, "Engine 41 on location, two cars, one rollover", cut + 120)
+    worker._load_backlog()
+    worker._place(worker._backlog.popleft(), "backlog", worker._generation)
+    assert db.get_call(on_scene)["map_status"] == "none"
+    assert worker.stop()
+    # Back to not looked at: the next start places it in time order, after the crash.
+    assert db.calls_to_map() == [crash, on_scene]
+
+
+def test_the_backlog_scan_uses_its_own_index(tmp_path):
+    import sqlite3
+    db = Database(tmp_path / "calls.db")
+    db.close()
+    conn = sqlite3.connect(tmp_path / "calls.db")
+    for where in ("call_time >= 1", "call_time < 1"):
+        plan = " ".join(row[-1] for row in conn.execute(
+            f"EXPLAIN QUERY PLAN SELECT id FROM calls WHERE status = 'done' AND map_status IS NULL AND {where} "
+            "ORDER BY id"))
+        assert "calls_unmapped" in plan, plan
+    conn.close()

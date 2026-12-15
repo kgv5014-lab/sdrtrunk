@@ -38,18 +38,18 @@ the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are
 
 - T1 (2026-12-14): watchdog checks SDRTrunk without PowerShell; reaches the live transcriber with the next
   `update-sdrtrunk-plus.bat`.
+- T10 (2026-12-15): test network guard (tests only; nothing to deploy).
 - T8 (2026-12-15): clean transcriber shutdown; reaches the live transcriber with the next update.
 - T3 (2026-12-14): `tools/drop-report` (runs from the repository; nothing to deploy).
 
-## Known problem (2026-12-15)
+## Fixed 2026-12-15 (T10)
 
-`tests/test_places.py` asked the LIVE transcriber for a full map rebuild on every full test run (Dec 14, Dec 15
-16:06): the live map is re-placing ~470,000 calls, about a day of CPU. Until T10 is merged, run the suite with
-`--ignore tests/test_places.py`. The live transcriber was not yet updated on 2026-12-15 (watchdog still old).
+Until T10, `tests/test_places.py` asked the LIVE transcriber for a full map rebuild on every full test run (Dec 14,
+Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 request; tests can no longer do this.
 
 ## Test baseline
 
-- **Transcriber** (master after T1, 2026-12-14): 731 tests, 730 passed, 1 failed (was 722/721/1 at `d3c320fb`)
+- **Transcriber** (master after T10, 2026-12-15): 747 tests, 746 passed, 1 failed
   (`test_checker.py::test_checker_hides_whisper_until_typed_and_scores_it`, task S2; fails on GitHub's master too),
   about 2 minutes.
 - **Java:** not yet measured (task S1).

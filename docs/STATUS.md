@@ -34,9 +34,15 @@ points: the watchdog's PowerShell check costs about 14% of a core around the clo
 dongles at once on busy days (cause to be measured: paging, CPU contention); Whisper is already set up right for
 the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are on the board.
 
+## Merged, not yet deployed
+
+- T1 (2026-12-14): watchdog checks SDRTrunk without PowerShell; reaches the live transcriber with the next
+  `update-sdrtrunk-plus.bat`.
+- T3 (2026-12-14): `tools/drop-report` (runs from the repository; nothing to deploy).
+
 ## Test baseline
 
-- **Transcriber** (master `d3c320fb`, run with the live `.venv`): 722 tests, 721 passed, 1 failed
+- **Transcriber** (master after T1, 2026-12-14): 731 tests, 730 passed, 1 failed (was 722/721/1 at `d3c320fb`)
   (`test_checker.py::test_checker_hides_whisper_until_typed_and_scores_it`, task S2; fails on GitHub's master too),
   about 2 minutes.
 - **Java:** not yet measured (task S1).

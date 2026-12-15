@@ -281,10 +281,12 @@ def test_kind_set_by_hand_wins_and_is_kept(tmp_path):
     assert watch.aircraft()[0]["kind"] == "medevac"
 
 
-def test_aircraft_kind_api(tmp_path):
+def test_aircraft_kind_api(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+    from sdrtrunk_transcriber.aircraft import AircraftWatch
     from sdrtrunk_transcriber.backends import NoBackend
     from sdrtrunk_transcriber.server import create_app
+    monkeypatch.setattr(AircraftWatch, "start", lambda self: None)  # no poller reaching for a receiver
     config = Config()
     config.base_dir = tmp_path
     config.aircraft.enabled = True

@@ -279,7 +279,9 @@ def test_fixes_from_the_map_page(tmp_path):
     config = Config()
     config.base_dir = tmp_path
     config.map.online_lookup = False
-    with TestClient(create_app(config)) as client:
+    from sdrtrunk_transcriber.backends import NoBackend
+    # NoBackend: the default one would load (and first download) a real Whisper model.
+    with TestClient(create_app(config, backend_factory=lambda _c: NoBackend())) as client:
         worker = client.app.state.map_worker
         a = call(worker, "Engine 41 respond North 3rd and Northampton for a structure fire", 0)
         b = call(worker, "Medic 49 respond Main and Center in Nazareth for a fall", 60)

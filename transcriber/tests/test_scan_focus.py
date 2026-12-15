@@ -4,6 +4,7 @@ import time
 
 from fastapi.testclient import TestClient
 
+from sdrtrunk_transcriber.backends import NoBackend
 from sdrtrunk_transcriber.config import ChannelsConfig, Config
 from sdrtrunk_transcriber.db import Database
 from sdrtrunk_transcriber.scan_focus import fire_stations_said, toned_out
@@ -80,11 +81,12 @@ def test_scan_focus_api_and_turning_it_off(tmp_path):
     config = Config()
     config.base_dir = tmp_path
     config.server.data_dir = str(tmp_path)
-    with TestClient(create_app(config)) as client:
+    # NoBackend: the default one would load (and first download) a real Whisper model.
+    with TestClient(create_app(config, backend_factory=lambda _c: NoBackend())) as client:
         page(client.app.state.db, time.time() - 30, "Fire 27")
         body = client.get("/api/scan-focus").json()
         assert body["hold_minutes"] == 15
         assert [(f["frequency"], f["name"]) for f in body["frequencies"]] == [(PALMER, "Palmer FD")]
     config.channels.toned_stations = {}
-    with TestClient(create_app(config)) as client:
+    with TestClient(create_app(config, backend_factory=lambda _c: NoBackend())) as client:
         assert client.get("/api/scan-focus").json()["frequencies"] == []

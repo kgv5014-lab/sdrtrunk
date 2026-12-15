@@ -14,6 +14,25 @@ from sdrtrunk_transcriber.worker import build_prompt
 EXAMPLE = Path(__file__).resolve().parents[1] / "places.example.csv"
 
 
+@pytest.fixture(autouse=True)
+def transcriber(monkeypatch):
+    """Stands in for the running transcriber that fetch_places.main() asks to place every call on the map again.
+    The real ask goes to 127.0.0.1:3000, the live system on this PC (conftest.py blocks it anyway)."""
+    calls = {"rebuild": [], "progress": 0}
+
+    def ask_map_rebuild(config):
+        calls["rebuild"].append(config)
+        return True
+
+    def map_progress(config):
+        calls["progress"] += 1
+        return {"done": 3, "total": 3, "percent": 100, "finished": True, "eta": ""}
+
+    monkeypatch.setattr(fetch_places, "ask_map_rebuild", ask_map_rebuild)
+    monkeypatch.setattr(fetch_places, "map_progress", map_progress)
+    return calls
+
+
 @pytest.fixture
 def book(tmp_path):
     path = tmp_path / "places.csv"
@@ -195,7 +214,7 @@ def test_build_ranks_and_places_everything():
     assert {m["name"] for m in geo["municipalities"]} == {"Easton", "Palmer Township"}
 
 
-def test_main_writes_both_files_and_keeps_hand_made_rows(tmp_path, monkeypatch):
+def test_main_writes_both_files_and_keeps_hand_made_rows(tmp_path, monkeypatch, transcriber):
     out = tmp_path / "places.csv"
     out.write_text("name,kind,municipality,spoken,prompt,rank,osm_id,source\n"
                    "Centre Square,landmark,Easton,the Circle,yes,70,,Ken\n"
@@ -216,8 +235,11 @@ def test_main_writes_both_files_and_keeps_hand_made_rows(tmp_path, monkeypatch):
     monkeypatch.setattr(tiger, "download", no_census)
     # A failed house-number download doesn't fail the street list.
     assert fetch_places.main(["--out", str(out), "--geo", str(tmp_path / "geo.json"),
-                              "--cache", str(tmp_path / "cache"), "--ranges", str(tmp_path / "ranges.json")]) == 0
+                              "--cache", str(tmp_path / "cache"), "--ranges", str(tmp_path / "ranges.json"),
+                              "--config", str(tmp_path / "no-config.toml")]) == 0
     assert not (tmp_path / "ranges.json").exists()
+    # The map rebuild was asked for (and waited on) only through the stand-in, never the live transcriber.
+    assert transcriber["rebuild"] == [None] and transcriber["progress"] == 1
 
     with open(out, encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -276,12 +298,14 @@ def overpass_servers(monkeypatch):
         server.shutdown()
 
 
+@pytest.mark.allow_local_server
 def test_cut_off_downloads_are_retried(overpass_servers):
     url, hits = overpass_servers("cut", {"elements": [{"id": 1}]})
     assert fetch_places.overpass("q", url) == {"elements": [{"id": 1}]}
     assert len(hits) == 2
 
 
+@pytest.mark.allow_local_server
 def test_next_server_is_tried_when_one_keeps_failing(overpass_servers, monkeypatch):
     bad, bad_hits = overpass_servers("cut", "busy", {"elements": [], "remark": "runtime error: Query timed out"})
     good, _ = overpass_servers({"elements": [{"id": 2}]})
@@ -290,12 +314,15 @@ def test_next_server_is_tried_when_one_keeps_failing(overpass_servers, monkeypat
     assert len(bad_hits) == 3
 
 
-def test_failed_download_changes_nothing_and_keeps_what_worked(overpass_servers, tmp_path):
+@pytest.mark.allow_local_server
+def test_failed_download_changes_nothing_and_keeps_what_worked(overpass_servers, tmp_path, transcriber):
     out = tmp_path / "places.csv"
     out.write_text("name,kind\nMain Street,street\n", encoding="utf-8")
     good_answers = [{"elements": []}] * 2  # roads and routes download, landmarks never does
     url, hits = overpass_servers(*good_answers)
-    args = ["--url", url, "--out", str(out), "--geo", str(tmp_path / "geo.json"), "--cache", str(tmp_path / "cache")]
+    # --ranges "": no house-number download from the Census, and no address-ranges.json in the working folder.
+    args = ["--url", url, "--out", str(out), "--geo", str(tmp_path / "geo.json"), "--cache", str(tmp_path / "cache"),
+            "--ranges", "", "--config", str(tmp_path / "no-config.toml"), "--no-wait"]
 
     assert fetch_places.main(args) == 1
     assert out.read_text(encoding="utf-8") == "name,kind\nMain Street,street\n"
@@ -307,6 +334,7 @@ def test_failed_download_changes_nothing_and_keeps_what_worked(overpass_servers,
     args[1] = url2
     assert fetch_places.main(args) == 0
     assert len(hits2) == 2
+    assert transcriber["rebuild"] == [None] and transcriber["progress"] == 0  # only the run that worked; --no-wait
 
 
 @pytest.mark.parametrize("tags,expected", [

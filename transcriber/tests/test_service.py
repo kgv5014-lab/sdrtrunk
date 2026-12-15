@@ -93,6 +93,7 @@ def make_client(tmp_path):
         config = Config()
         config.base_dir = tmp_path
         config.server.api_key = api_key
+        config.map.online_lookup = False  # no address lookups on the internet (OpenStreetMap's Nominatim)
         if vocabulary is not None:
             (tmp_path / "vocabulary.txt").write_text(vocabulary, encoding="utf-8")
         fake = backend or FakeBackend()
@@ -290,6 +291,7 @@ def test_unknown_backend_name_is_an_error():
         backends.create_backend(config)
 
 
+@pytest.mark.allow_local_server
 def test_whisper_cpp_backend_speaks_the_server_protocol():
     """Runs a stand-in for whisper.cpp's whisper-server that answers like its verbose_json output."""
     import json

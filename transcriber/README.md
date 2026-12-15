@@ -328,6 +328,16 @@ map. **Merge into…** at the bottom joins two incidents. Fixes are kept when th
 After editing `places.csv` by hand, map earlier calls again with (from the same PC):
 `curl -X POST http://localhost:3000/api/map/rebuild`
 
+**What a rebuild does.** A rebuild (after `fetch-places.bat`, the command above, or an update that changes
+how calls are placed) places only the calls of the last 30 days again; older incidents stay on the map and in
+History just as they were. Older calls that were never placed (for example after an earlier full rebuild was cut
+short) are placed too, but only after the recent ones, and `fetch-places.bat` doesn't wait for them. It all runs
+in the background and goes easy on the PC: after each call it rests about as long as that call took, and longer
+while Whisper has calls waiting, while new calls are still placed right away (one that came in before its
+incident was placed again is looked at once more at the end). Asking for a rebuild while one is running lets
+that one carry on, unless the street list changed since it began. To change how far back it goes, set `rebuild_days` under `[map]` in `config.toml` (`0` = every call,
+which can take many hours on a big call log).
+
 Settings are under `[map]` in `config.toml`. The map page loads Leaflet and the map tiles from the
 internet; map data is © OpenStreetMap contributors.
 
@@ -352,7 +362,7 @@ busiest addresses or streets, a day-of-week by hour-of-day grid (click a square 
 and counts by type. **Download CSV** saves what is shown as a spreadsheet file.
 
 The history is kept in its own table in `calls.db` (`incident_history`). Rebuilding the map clears and
-refills the incidents, but not the history: rows are matched by each incident's first call, so a rebuild
+refills the recent incidents, but not the history: rows are matched by each incident's first call, so a rebuild
 updates them instead of adding them twice. A row only goes away when its calls are joined into another
 incident, or its first call is taken off the map by hand. Removed incidents show with **Show removed**.
 

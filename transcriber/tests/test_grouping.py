@@ -237,8 +237,8 @@ def test_fixes_by_hand_are_kept_when_the_map_is_rebuilt(tmp_path, gaz):
     before = groups()
     assert before == [[a], [b], [d]]
     worker.rebuild()
-    while not worker._queue.empty():
-        worker.process(worker._queue.get())
+    while worker._backlog:
+        worker.process(worker._backlog.popleft())
     assert groups() == before
     assert worker.db.get_call(c)["map_status"] == "removed"
 

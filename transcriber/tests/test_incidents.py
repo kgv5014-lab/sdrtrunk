@@ -364,6 +364,7 @@ def test_calls_logged_before_the_street_list_are_mapped_later(tmp_path):
     config = Config()
     config.base_dir = tmp_path
     config.map.online_lookup = False
+    config.map.rebuild_days = 0         # the test call is from a fixed date, which ages out of any window
     radio = Radio(["Crash on Route 22 at Freemansburg Ave."])
     client = TestClient(create_app(config, backend_factory=lambda _c: radio))
     with client:
@@ -452,11 +453,13 @@ def test_ten_codes_are_not_house_numbers(gaz):
 
 
 def test_old_incidents_are_rebuilt_after_an_update(tmp_path):
+    # The map worker carries out the rebuild, for recent calls only (test_map_rebuild.py has the whole story).
     import sqlite3
     db = Database(tmp_path / "calls.db")
-    call_id = db.insert_call({"call_time": 1, "received_at": 1, "talkgroup": "1", "audio_path": "x.mp3"})
+    t = int(time.time()) - 3600
+    call_id = db.insert_call({"call_time": t, "received_at": t, "talkgroup": "1", "audio_path": "x.mp3"})
     db.set_map_status(call_id, "placed")
-    db.create_incident({"first_time": 1, "last_time": 1, "lat": 40.6, "lon": -75.2, "label": "x"})
+    db.create_incident({"first_time": t, "last_time": t, "lat": 40.6, "lon": -75.2, "label": "x"})
     db.close()
     conn = sqlite3.connect(tmp_path / "calls.db")
     conn.execute("PRAGMA user_version = 1")
@@ -464,10 +467,13 @@ def test_old_incidents_are_rebuilt_after_an_update(tmp_path):
     conn.close()
 
     db = Database(tmp_path / "calls.db")
+    assert db.map_outdated()
+    db.clear_map(t - 86400)
     assert db.incidents() == [] and db.get_call(call_id)["map_status"] is None
-    db.create_incident({"first_time": 1, "last_time": 1, "lat": 40.6, "lon": -75.2, "label": "y"})
+    db.create_incident({"first_time": t, "last_time": t, "lat": 40.6, "lon": -75.2, "label": "y"})
     db.close()
-    assert len(Database(tmp_path / "calls.db").incidents()) == 1     # only once
+    db = Database(tmp_path / "calls.db")
+    assert not db.map_outdated() and len(db.incidents()) == 1     # only once
 
 
 def test_not_found_lookups_are_asked_again_once_the_area_grew(tmp_path):

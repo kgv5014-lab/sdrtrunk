@@ -6,6 +6,8 @@ numbers), then join it to an incident already on the map nearby in the last whil
 Runs on its own thread so slow lookups never hold up Whisper.
 """
 
+import bisect
+import collections
 import logging
 import math
 import queue
@@ -23,8 +25,21 @@ from .addresses import Found, Gazetteer, words
 
 log = logging.getLogger(__name__)
 
-# Name of the catch-up job in progress.py (/api/progress).
+# Names of the catch-up jobs in progress.py (/api/progress): the calls of the last [map] rebuild_days (a rebuild,
+# or calls left by the last run; fetch-places.bat waits for this one), then older calls never placed.
 BACKLOG_JOB = "map"
+OLDER_JOB = "map-older"
+
+# Calls placed again share the PC with SDRTrunk and Whisper. After each one the worker rests as long as that
+# call took (so it uses at most half of one core), and at least BUSY_PAUSE_S while Whisper has calls waiting.
+# New calls never wait behind them, and are placed during a rest.
+BACKLOG_REST = 1.0
+BUSY_PAUSE_S = 0.5
+# Put in the queue to wake the worker when calls to place again were added.
+_WAKE = -1
+# Each stream of calls further back in time hears what the next one heard (_record, _catch_up): the backlog hears
+# the new calls, the older calls hear the backlog.
+_HEARS = {"backlog": "live", "older": "backlog"}
 
 # What the call is about, from words in the transcript. First match wins.
 NATURES = [
@@ -432,6 +447,35 @@ class MapWorker:
         self._thread = threading.Thread(target=self._run, name="incident-map", daemon=True)
         self._stopping = threading.Event()
         self._backlog_loaded = False
+        # Calls to place again, oldest first, taken only when no new call is waiting (BACKLOG_REST): those of the
+        # last [map] rebuild_days, then older ones that were never placed.
+        self._backlog: collections.deque[int] = collections.deque()
+        self._older: collections.deque[int] = collections.deque()
+        # Which of the two the call in hand came from ("backlog" or "older"), or None.
+        self._doing: str | None = None
+        # Counts rebuilds: a call taken before one is left to the new backlog.
+        self._generation = 0
+        # New calls placed ahead of the backlog that found nothing to join, and how new a call may be to count
+        # (the newest backlog call, plus the join windows): looked at again once the backlog is done, as the
+        # incident they belong to may only have been placed then.
+        self._revisit: set[int] = set()
+        self._revisit_until: int | None = None
+        # Never-placed calls just before the window are placed after the calls just after it: calls of the
+        # backlog in this span (from, to) that found nothing are looked at again once the older ones are done.
+        self._edge: tuple[int, int] | None = None
+        # Units and channels a stream heard that a stream further back in time must hear when it gets that far,
+        # oldest first: (time, call id, 0 for _claims or 1 for _released, key, entry).
+        self._heard: dict[str, list] = {"live": [], "backlog": []}
+        self._rest_until = 0.0
+        self.backlog_rest = BACKLOG_REST
+        self.busy_pause_s = BUSY_PAUSE_S
+        # Whether the radio is busy, so the catch-up rests longer.
+        self.busy = db.transcriptions_waiting
+        # A rebuild in progress, and the street lists it started with (rebuild()).
+        self._rebuilding = False
+        self._rebuild_stamp = None
+        # Where the last rebuild cleared the map from, for loading its backlog (None: the last rebuild_days).
+        self._load_since: int | None = None
         # Calls placed again after a restart or a rebuild (progress.py; the server shares one).
         self.progress = Progress()
         # Called with (call id, incident id, call) after a call is placed (phone alerts listen here).
@@ -445,13 +489,19 @@ class MapWorker:
         self.vocabulary = load_vocabulary(config.vocabulary_path)
         self.echo_lists = [self.vocabulary, OLD_SAMPLE_HINTS]
         # Channel -> (time, incident id or None) of the latest call sending an incident there, placed or not.
-        self._claims: dict[str, tuple[int, int | None]] = {}
         # Unit -> (when it last said it was available or was sent to a call, the incident it was sent to).
-        self._released: dict[str, tuple[int, int | None]] = {}
+        # One pair for each stream of calls, each heard in time order: new calls, the backlog and the older
+        # calls; process() reads the pair of the call in hand (_claims, _released).
+        self._states: dict[str, tuple[dict, dict]] = {"live": ({}, {}), "backlog": ({}, {}), "older": ({}, {})}
+        self._claims, self._released = self._states["live"]
         # Hand edits from the map page and the worker thread take turns.
         self.lock = threading.RLock()
 
     def start(self):
+        if self.db.map_outdated():
+            # An update changed how calls are placed (db.MAP_VERSION).
+            log.info("Incident map: placing calls again, as an update changed how they are placed")
+            self.rebuild()
         self._load_backlog()
         self._thread.start()
 
@@ -459,84 +509,295 @@ class MapWorker:
         """Finishes the call in hand and stops. Calls still waiting are left: they keep no map status in the
         call log, so the next start places them (calls_to_map). True once the thread has ended."""
         self._stopping.set()
-        left = 0
+        left = len(self._backlog) + len(self._older)
+        older_left = bool(self._older)
+        self._backlog.clear()
+        self._older.clear()
         while True:
             try:
                 call_id = self._queue.get_nowait()
             except queue.Empty:
                 break
             self._queue.task_done()
-            left += call_id is not None
-        job = self.progress.get(BACKLOG_JOB)
-        if job and not job["finished"]:
-            if job["total"] >= MIN_JOB_ITEMS:
-                log.info("Placing calls on the map: stopped at %s / %s; the rest are placed at the next start",
-                         f"{job['done']:,}", f"{job['total']:,}")
-            # Ends the job: the calls left are no longer being worked on.
-            self.progress.start(BACKLOG_JOB, "Placing calls on the map", [])
+            left += call_id is not None and call_id != _WAKE
+        for key, title in ((BACKLOG_JOB, "Placing calls on the map"), (OLDER_JOB, "Placing older calls on the map")):
+            job = self.progress.get(key)
+            if job and not job["finished"]:
+                if job["total"] >= MIN_JOB_ITEMS:
+                    log.info("%s: stopped at %s / %s; the rest are placed at the next start",
+                             title, f"{job['done']:,}", f"{job['total']:,}")
+                # Ends the job: the calls left are no longer being worked on.
+                self.progress.start(key, title, [])
         if left:
             log.info("Incident map: %d calls left for the next start", left)
         self._queue.put(None)
-        if self._thread.ident is None:
-            return True
-        self._thread.join(timeout)
-        if self._thread.is_alive():
-            log.warning("Incident map: still busy %g s after being asked to stop", timeout)
-            return False
+        if self._thread.ident is not None:
+            self._thread.join(timeout)
+            if self._thread.is_alive():
+                log.warning("Incident map: still busy %g s after being asked to stop", timeout)
+                return False
+        try:
+            self._forget_pending(older_left)
+        except Exception:
+            log.exception("Incident map: could not leave the calls to look at again for the next start")
         return True
 
     def submit(self, call_id: int):
         self._queue.put(call_id)
 
     def queue_size(self) -> int:
-        return self._queue.qsize()
+        return self._queue.qsize() + len(self._backlog) + len(self._older)
 
     def wait_idle(self, timeout: float = 30) -> bool:
         """Test helper: waits until the queue is drained."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self._queue.unfinished_tasks == 0:
+            if (self._queue.unfinished_tasks == 0 and not self._backlog and not self._older
+                    and self._doing is None):
                 return True
             time.sleep(0.05)
         return False
 
-    def rebuild(self):
-        """Places every call again, e.g. after the street list changed. Fixes made by hand are kept."""
+    def rebuild(self) -> str:
+        """Places the calls of the last [map] rebuild_days again (0: all of them), e.g. after the street list
+        changed. Older incidents stay as they are, and fixes made by hand are kept. Asked again while a
+        rebuild is still going with the same street list, that one goes on where it is ("running"); with a
+        changed list it starts over ("started")."""
+        stamp = self._street_stamp()
         with self.lock:
-            self.db.clear_map()
+            if self._rebuilding and (self._backlog or self._doing == "backlog") and stamp == self._rebuild_stamp:
+                log.info("Incident map: already placing calls again with this street list; it goes on")
+                return "running"
+            since = self.db.clear_map(self._window_start())
+            # One step under the lock, so the worker never sees the backlog empty half way (_finish).
+            self._generation += 1
+            self._backlog.clear()
+            self._older.clear()
+            self._revisit.clear()
+            self._edge = None
+            for events in self._heard.values():
+                events.clear()
             # Units and channels heard before belong to the old incidents; the calls are heard again in order.
-            self._claims.clear()
-            self._released.clear()
-        self._backlog_loaded = False
-        self._load_backlog()
+            for claims, released in self._states.values():
+                claims.clear()
+                released.clear()
+            self._rebuilding, self._rebuild_stamp = True, stamp
+            self._backlog_loaded = False
+            self._load_since = since
+            log.info("Incident map: placing calls again %s", "from " + time.strftime(
+                "%Y-%m-%d %H:%M", time.localtime(since)) if since is not None else "(all of them)")
+            self._load_backlog()
+        return "started"
+
+    def _span(self) -> int:
+        # How far apart in time calls may be and still be joined.
+        return max(self.config.map.incident_window_minutes, self.config.map.channel_window_minutes) * 60
+
+    def _window_start(self) -> int | None:
+        days = self.config.map.rebuild_days
+        return int(time.time() - days * 86400) if days > 0 else None
+
+    def _street_stamp(self):
+        # The street list files as last loaded (addresses.Gazetteer).
+        return getattr(self.gazetteer, "_stamp", None)
 
     def _load_backlog(self):
+        """Queues the calls the map hasn't looked at: those from where the last rebuild cleared the map (else the
+        last [map] rebuild_days) first, then older ones, which only wait for the newer ones (never lost)."""
         # Calls from before the street list existed wait until it does.
         if self._backlog_loaded or not self.gazetteer.loaded:
             return
-        self._backlog_loaded = True
-        backlog = self.db.calls_to_map()
-        self.progress.start(BACKLOG_JOB, "Placing calls on the map", backlog)
-        for call_id in backlog:
-            self._queue.put(call_id)
+        with self.lock:
+            if self._backlog_loaded:
+                return
+            self._backlog_loaded = True
+            since = self._load_since if self._load_since is not None else self._window_start()
+            self._load_since = None
+            recent = self.db.calls_to_map(since=since)
+            older = self.db.calls_to_map(before=since) if since is not None else []
+            self.progress.start(BACKLOG_JOB, "Placing calls on the map", recent)
+            self.progress.start(OLDER_JOB, "Placing older calls on the map", older)
+            self._backlog.extend(recent)
+            self._older.extend(older)
+            span = self._span()
+            self._revisit_until = int(time.time()) + span
+            self._edge = (since, since + span) if older else None
+            if recent or older:
+                self._queue.put(_WAKE)
+
+    def _next(self) -> tuple[int | None, str | None, int]:
+        """The next call: a new one if any is waiting, else one to place again once the rest is over.
+        Returns (call id, the backlog it came from or None, the rebuild it was queued by)."""
+        while True:
+            if not (self._backlog or self._older) or self._stopping.is_set():
+                return self._queue.get(), None, self._generation
+            try:
+                wait = self._rest_until - time.monotonic()
+                return (self._queue.get(timeout=wait) if wait > 0 else self._queue.get_nowait()), None, 0
+            except queue.Empty:
+                pass
+            generation = self._generation
+            for stream, calls in (("backlog", self._backlog), ("older", self._older)):
+                self._doing = stream
+                try:
+                    return calls.popleft(), stream, generation
+                except IndexError:      # emptied by stop() or rebuild() just now
+                    self._doing = None
+
+    def _rest(self, spent: float):
+        pause = spent * self.backlog_rest
+        try:
+            if self.busy_pause_s and self.busy():
+                pause = max(pause, self.busy_pause_s)
+        except Exception:
+            log.debug("Incident map: could not tell whether Whisper is busy", exc_info=True)
+        self._rest_until = time.monotonic() + pause
+
+    def _place(self, call_id: int, stream: str | None = None, generation: int | None = None):
+        """Places one call: a new one (stream None), or one from the backlog ("backlog", "older")."""
+        with self.lock:
+            if stream:
+                if generation is not None and generation != self._generation:
+                    return      # a rebuild since queued it again, in order
+                call = self.db.get_call(call_id)
+                if call is None or call["map_status"] is not None:
+                    return      # placed as a new call meanwhile (it came in just before a rebuild)
+                self._catch_up(stream, call_id, call["call_time"])
+            name = stream or "live"
+            claims, released = self._claims, self._released = self._states[name]
+            record = (self._backlog or self._doing == "backlog") if name == "live" else (
+                name == "backlog" and self._edge is not None)
+            before = (dict(claims), dict(released)) if record else None
+            try:
+                self.process(call_id)
+            finally:
+                self._claims, self._released = self._states["live"]
+            if before is not None:
+                self._record(name, call_id, before)
+            if stream is None and (self._backlog or self._doing == "backlog"):
+                call = self.db.get_call(call_id) or {}
+                if (self._revisit_until is not None and (call.get("call_time") or 0) <= self._revisit_until
+                        and call.get("map_status") == "none"):
+                    self._revisit.add(call_id)
+
+    def _record(self, stream: str, call_id: int, before: tuple[dict, dict]):
+        """Notes what placing a call changed in its stream's units and channels, for the stream behind it."""
+        until = self._edge[1] if stream == "backlog" and self._edge else None
+        for kind, (now, was) in enumerate(zip(self._states[stream], before)):
+            for key, entry in now.items():
+                if was.get(key) != entry and (until is None or entry[0] <= until):
+                    bisect.insort(self._heard[stream], (entry[0], call_id, kind, key, entry),
+                                  key=lambda e: (e[0], e[1]))
+
+    def _catch_up(self, stream: str, call_id: int, t: int):
+        """Before a call of a stream further back in time: what the stream ahead of it heard up to then."""
+        events = self._heard.get(_HEARS.get(stream, ""))
+        if not events:
+            return
+        states = self._states[stream]
+        while events and events[0][0] <= t:
+            _, owner, kind, key, entry = events.pop(0)
+            if owner == call_id:
+                continue        # the call itself is heard again now
+            seen = states[kind].get(key)
+            if seen is None or entry[0] >= seen[0]:
+                states[kind][key] = entry
+
+    def _finish(self, stream: str, generation: int | None):
+        """After a backlog call: once the backlog is done, new calls placed ahead of it that found nothing are
+        looked at again (in order, after it), then what it heard is handed on to the new calls."""
+        with self.lock:
+            if generation is not None and generation != self._generation:
+                return
+            if stream == "older":
+                if not self._older:
+                    self._finish_older()
+                return
+            if stream != "backlog" or self._backlog:
+                return
+            statuses = self.db.map_statuses(sorted(self._revisit))
+            self._revisit.clear()
+            again = sorted(c for c, status in statuses.items() if status == "none")
+            if again:
+                for call_id in again:
+                    self.db.set_map_status(call_id, None)
+                self._backlog.extend(again)
+                return
+            for mine, theirs in zip(self._states["live"], self._states["backlog"]):
+                for key, seen in theirs.items():
+                    if key not in mine or seen[0] > mine[key][0]:
+                        mine[key] = seen
+                theirs.clear()
+            self._heard["live"].clear()
+            self._rebuilding = False
+            self._revisit_until = None
+
+    def _finish_older(self):
+        """Once the older calls are done: the backlog's calls just after them that found nothing are looked at
+        again, after them, as what they belong to may only have been placed now."""
+        again = self._edge_calls()
+        self._edge = None
+        if again:
+            for call_id in again:
+                self.db.set_map_status(call_id, None)
+            self._older.extend(again)
+            return
+        self._heard["backlog"].clear()
+
+    def _edge_calls(self) -> list[int]:
+        if self._edge is None:
+            return []
+        start, end = self._edge
+        return sorted(c["id"] for c in self.db.calls_without_place(start, end, limit=2000)
+                      if c["map_status"] == "none")
+
+    def _forget_pending(self, older_left: bool):
+        """On stop: calls waiting to be looked at again go back to not looked at, so the next start does it
+        (with older calls still left, those of the backlog just after them too)."""
+        with self.lock:
+            pending = set(self._revisit)
+            if older_left:
+                pending.update(self._edge_calls())
+            statuses = self.db.map_statuses(sorted(pending)) if pending else {}
+            for call_id, status in sorted(statuses.items()):
+                if status == "none":
+                    self.db.set_map_status(call_id, None)
+            self._revisit.clear()
 
     def _run(self):
         while True:
-            call_id = self._queue.get()
+            call_id, stream, generation = self._next()
             if call_id is None or self._stopping.is_set():
                 # Stopping: no new call is started (one left here is placed at the next start).
+                if stream:
+                    self._doing = None
+                else:
+                    self._queue.task_done()
+                if call_id is None:
+                    return
+                continue
+            if call_id == _WAKE:
                 self._queue.task_done()
-                return
+                continue
+            started = time.monotonic()
             try:
                 self.gazetteer.reload_if_changed()
                 self._load_backlog()
-                with self.lock:
-                    self.process(call_id)
+                self._place(call_id, stream, generation)
             except Exception:
                 log.exception("Incident map: call %s failed", call_id)
             finally:
                 self.progress.step(BACKLOG_JOB, call_id)
-                self._queue.task_done()
+                self.progress.step(OLDER_JOB, call_id)
+                if stream:
+                    self._rest(time.monotonic() - started)
+                    try:
+                        self._finish(stream, generation)
+                    except Exception:
+                        log.exception("Incident map: could not finish the backlog")
+                    self._doing = None
+                else:
+                    self._queue.task_done()
 
     def process(self, call_id: int):
         if not self.gazetteer.loaded:

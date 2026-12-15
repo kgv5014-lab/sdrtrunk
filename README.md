@@ -43,6 +43,7 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
 * [FAQ](https://github.com/DSheirer/sdrtrunk/wiki/FAQ)
 * [Download](https://github.com/DSheirer/sdrtrunk/releases)
 * [Support](https://github.com/DSheirer/sdrtrunk/wiki/Support)
+* SDRTrunk Plus: [Sample-drop report](tools/drop-report/README.md): when, how often and on which tuners SDRTrunk loses radio samples, shown next to the PC's CPU and memory load
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

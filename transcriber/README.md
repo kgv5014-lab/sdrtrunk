@@ -35,6 +35,9 @@ You need Python 3.11 or newer (3.12 recommended, from [python.org](https://www.p
 5. Optional: put local unit names, streets and 10-codes in **vocabulary.txt**, one per line.
 6. Double-click **start-transcriber.bat**. The first start downloads the `large-v3-turbo` model
    (about 1.6 GB) and then logs `faster-whisper model loaded`.
+   If the transcriber is already running (from start-everything.bat, say), a second window only shows
+   "The transcriber is already running (port 3000). This window can be closed." and does nothing else, so
+   calls are never done twice. Another program using port 3000 gives the same message.
 
 Check Whisper on its own with any recording before wiring up SDRTrunk:
 

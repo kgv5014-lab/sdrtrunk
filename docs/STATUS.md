@@ -38,6 +38,7 @@ the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are
 
 - T1 (2026-12-14): watchdog checks SDRTrunk without PowerShell; reaches the live transcriber with the next
   `update-sdrtrunk-plus.bat`.
+- T9 (2026-12-15): a second transcriber copy refuses to start; reaches the live transcriber with the next update.
 - T10 (2026-12-15): test network guard (tests only; nothing to deploy).
 - T8 (2026-12-15): clean transcriber shutdown; reaches the live transcriber with the next update.
 - T3 (2026-12-14): `tools/drop-report` (runs from the repository; nothing to deploy).

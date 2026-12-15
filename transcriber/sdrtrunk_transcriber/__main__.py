@@ -7,9 +7,11 @@
 """
 
 import argparse
+import errno
 import logging
 import logging.handlers
 import os
+import socket
 import sys
 import time
 from pathlib import Path
@@ -18,6 +20,14 @@ from pathlib import Path
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 LOG_FILE = "transcriber.log"
+# Exit codes: another copy already has the port (as the watchdog's own), and the web server didn't start
+# (uvicorn's own code for that).
+ALREADY_RUNNING_EXIT = 2
+STARTUP_FAILURE_EXIT = 3
+# What binding a port in use fails with (Windows: WSAEADDRINUSE).
+PORT_TAKEN_ERRORS = {errno.EADDRINUSE, 10048}
+# Connections that may wait for the web server while it starts (uvicorn's own default).
+BACKLOG = 2048
 
 
 def add_nvidia_dll_dirs():
@@ -64,16 +74,68 @@ def main():
     if args.test_file:
         sys.exit(test_file(config, args.test_file))
 
+    log_to_file()
+
+    # Before Whisper, the call log or any worker: a second copy (started by hand while the watchdog's copy
+    # runs) would otherwise do the same work twice on the same call log, then fail to get the port.
+    try:
+        sockets = claim_port(config.server.host, config.server.port)
+    except OSError as e:
+        logging.error("Can't use port %d for the web server (%s). The transcriber did not start.",
+                      config.server.port, e)
+        sys.exit(STARTUP_FAILURE_EXIT)
+    if sockets is None:
+        logging.warning("The transcriber is already running (port %d). This window can be closed.",
+                        config.server.port)
+        sys.exit(ALREADY_RUNNING_EXIT)
+
     import uvicorn
     from .server import create_app
-
-    log_to_file()
 
     app = create_app(config)
     if config.listen.enabled and config.listen.public_port:
         from .live import start_public
         start_public(app, config.data_path, config.listen.public_port)
-    uvicorn.run(app, host=config.server.host, port=config.server.port, log_level="info")
+    server = uvicorn.Server(uvicorn.Config(app, host=config.server.host, port=config.server.port,
+                                           log_level="info"))
+    try:
+        server.run(sockets=sockets)
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        sys.exit(STARTUP_FAILURE_EXIT)
+
+
+def claim_port(host: str, port: int) -> list[socket.socket] | None:
+    """Takes the web server's port, bound the way uvicorn binds it on its own (no SO_REUSEADDR on Windows,
+    IPv6 sockets IPv6-only), and keeps it until uvicorn serves on these same sockets, so there is no moment
+    in which another copy could take it. None when the port is already taken: another copy of the
+    transcriber is running, or still starting (it holds the port from its first second).
+
+    The sockets listen at once, so even a copy that hangs while starting shows in netstat as LISTENING under
+    its own process id, and the watchdog's port-holder lookup can find and stop it. Connections meanwhile
+    wait unanswered until uvicorn serves them, which the watchdog's check (with its timeout) reads as not
+    answering, as before."""
+    infos = socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+    sockets = []
+    try:
+        for family, kind, proto, _, address in dict.fromkeys(infos):
+            sock = socket.socket(family, kind, proto)
+            sockets.append(sock)
+            if os.name == "posix":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6 and hasattr(socket, "IPPROTO_IPV6"):
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind(address)
+        for sock in sockets:
+            sock.listen(BACKLOG)
+    except OSError as e:
+        for sock in sockets:
+            sock.close()
+        if e.errno in PORT_TAKEN_ERRORS or getattr(e, "winerror", None) in PORT_TAKEN_ERRORS:
+            return None
+        raise
+    return sockets
 
 
 def log_to_file():

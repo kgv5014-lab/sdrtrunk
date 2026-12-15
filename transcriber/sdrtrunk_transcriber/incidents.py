@@ -17,7 +17,7 @@ from .codes import AGENCY_WORDS
 from .config import Config
 from .db import Database
 from .geocode import Geocoder
-from .progress import Progress
+from .progress import MIN_ITEMS as MIN_JOB_ITEMS, Progress
 from .worker import load_vocabulary
 from .addresses import Found, Gazetteer, words
 
@@ -430,6 +430,7 @@ class MapWorker:
         self.addresses = addresses
         self._queue: "queue.Queue[int | None]" = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="incident-map", daemon=True)
+        self._stopping = threading.Event()
         self._backlog_loaded = False
         # Calls placed again after a restart or a rebuild (progress.py; the server shares one).
         self.progress = Progress()
@@ -454,9 +455,35 @@ class MapWorker:
         self._load_backlog()
         self._thread.start()
 
-    def stop(self, timeout: float = 10):
+    def stop(self, timeout: float = 10) -> bool:
+        """Finishes the call in hand and stops. Calls still waiting are left: they keep no map status in the
+        call log, so the next start places them (calls_to_map). True once the thread has ended."""
+        self._stopping.set()
+        left = 0
+        while True:
+            try:
+                call_id = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            self._queue.task_done()
+            left += call_id is not None
+        job = self.progress.get(BACKLOG_JOB)
+        if job and not job["finished"]:
+            if job["total"] >= MIN_JOB_ITEMS:
+                log.info("Placing calls on the map: stopped at %s / %s; the rest are placed at the next start",
+                         f"{job['done']:,}", f"{job['total']:,}")
+            # Ends the job: the calls left are no longer being worked on.
+            self.progress.start(BACKLOG_JOB, "Placing calls on the map", [])
+        if left:
+            log.info("Incident map: %d calls left for the next start", left)
         self._queue.put(None)
+        if self._thread.ident is None:
+            return True
         self._thread.join(timeout)
+        if self._thread.is_alive():
+            log.warning("Incident map: still busy %g s after being asked to stop", timeout)
+            return False
+        return True
 
     def submit(self, call_id: int):
         self._queue.put(call_id)
@@ -496,9 +523,11 @@ class MapWorker:
     def _run(self):
         while True:
             call_id = self._queue.get()
+            if call_id is None or self._stopping.is_set():
+                # Stopping: no new call is started (one left here is placed at the next start).
+                self._queue.task_done()
+                return
             try:
-                if call_id is None:
-                    return
                 self.gazetteer.reload_if_changed()
                 self._load_backlog()
                 with self.lock:

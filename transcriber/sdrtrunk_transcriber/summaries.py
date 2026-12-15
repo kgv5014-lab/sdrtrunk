@@ -231,11 +231,19 @@ class Summarizer:
             self._schedule(kind, ref_id, 0)
         self._thread.start()
 
-    def stop(self, timeout: float = 10):
+    def stop(self, timeout: float = 10) -> bool:
+        """Starts no new summary; True once the thread has ended (one Ollama is writing can take longer).
+        Summaries left are written after the next start (incidents_needing_summary)."""
         with self._cond:
             self._stopping = True
             self._cond.notify()
+        if self._thread.ident is None:
+            return True
         self._thread.join(timeout)
+        if self._thread.is_alive():
+            log.warning("Summaries: still busy %g s after being asked to stop", timeout)
+            return False
+        return True
 
     def incident_changed(self, incident_id: int):
         """A call joined, left or moved within an incident."""

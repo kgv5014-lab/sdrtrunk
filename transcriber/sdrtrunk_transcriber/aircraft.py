@@ -185,8 +185,16 @@ class AircraftWatch:
         log.info("Watching helicopters from %s", self.settings.url)
         self._thread.start()
 
-    def stop(self):
+    def stop(self, timeout: float = 10) -> bool:
+        """Stops polling; True once the thread has ended (a poll in hand ends within its 5 s timeout)."""
         self._stop.set()
+        if self._thread.ident is None:
+            return True
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            log.warning("ADS-B: still busy %g s after being asked to stop", timeout)
+            return False
+        return True
 
     def _run(self):
         while not self._stop.is_set():

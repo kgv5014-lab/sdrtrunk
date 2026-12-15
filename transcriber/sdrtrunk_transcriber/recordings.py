@@ -61,8 +61,16 @@ class RecordingCleanup:
         log.info("Deleting call audio %s; incident and alert audio is kept", " and ".join(parts))
         self._thread.start()
 
-    def stop(self):
+    def stop(self, timeout: float = 10) -> bool:
+        """Stops the cleanup (a pass in hand stops early); True once the thread has ended."""
         self._stop.set()
+        if self._thread.ident is None:
+            return True
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            log.warning("Recordings: still busy %g s after being asked to stop", timeout)
+            return False
+        return True
 
     def _run(self):
         while not self._stop.is_set():
@@ -95,6 +103,8 @@ class RecordingCleanup:
         if self.settings.max_age_days > 0:
             cutoff = int(now - self.settings.max_age_days * 86400)
             for call in self.db.audio_to_delete(before=cutoff, keep_unplaced=self.keep_unplaced):
+                if self._stop.is_set():
+                    break
                 size = self._delete(call)
                 if size is not None:
                     deleted.append(call["id"])
@@ -106,7 +116,7 @@ class RecordingCleanup:
             if total > limit:
                 done = set(deleted)
                 for call in self.db.audio_to_delete(keep_unplaced=self.keep_unplaced):
-                    if total <= limit:
+                    if total <= limit or self._stop.is_set():
                         break
                     if call["id"] in done:
                         continue

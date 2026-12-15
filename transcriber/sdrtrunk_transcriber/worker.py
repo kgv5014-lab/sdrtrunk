@@ -96,6 +96,7 @@ class TranscriptionWorker:
         self._new_in_a_row = 0
         self._doing_backlog = False
         self._thread = threading.Thread(target=self._run, name="transcriber", daemon=True)
+        self._stopping = threading.Event()
         self.ready = threading.Event()
         # Calls that waited while the transcriber was closed (progress.py; the server shares one).
         self.progress = Progress()
@@ -149,10 +150,35 @@ class TranscriptionWorker:
         self.stalls.start()
         self._thread.start()
 
-    def stop(self, timeout: float = 30):
-        # Ranked after every call, so the queue drains first as before.
+    def stop(self, timeout: float = 30) -> bool:
+        """Finishes the call in hand and stops. Calls still waiting stay queued in the call log, and the next
+        start transcribes them first (pending_ids). True once the thread has ended."""
+        self._stopping.set()
+        left = len(self._backlog)
+        self._backlog.clear()
+        while True:
+            try:
+                _, _, call_id = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            self._queue.task_done()
+            left += call_id is not None
+        job = self.progress.get(BACKLOG_JOB)
+        if job and not job["finished"]:
+            # Ends the job: the calls left are no longer being worked on.
+            self.progress.start(BACKLOG_JOB, "Transcribing calls that waited", [])
+        if left:
+            log.info("Stopping: %d calls left for the next start", left)
+        # Ranked after every call, so it wakes the thread once nothing else is waiting.
         self._queue.put((LAST_RANK, next(self._order), None))
+        self.stalls.stop()
+        if self._thread.ident is None:
+            return True
         self._thread.join(timeout)
+        if self._thread.is_alive():
+            log.warning("Transcriber: still busy %g s after being asked to stop", timeout)
+            return False
+        return True
 
     def rank(self, call: dict | None) -> int:
         """Where a call goes in line: its place in first_talkgroups, or after all of them. Airport and
@@ -195,24 +221,32 @@ class TranscriptionWorker:
 
         heartbeat = self.config.data_path / HEARTBEAT_FILE
         while True:
-            from_backlog = bool(self._backlog) and (self._queue.empty() or self._new_in_a_row >= BACKLOG_EVERY)
+            # Once stopping, the thread waits for stop()'s marker in the queue and ends there.
+            from_backlog = (bool(self._backlog) and not self._stopping.is_set()
+                            and (self._queue.empty() or self._new_in_a_row >= BACKLOG_EVERY))
             if from_backlog:
+                try:
+                    call_id = self._backlog.popleft()
+                except IndexError:      # emptied by stop() just now
+                    continue
+                if self._stopping.is_set():
+                    continue            # stays queued in the call log for the next start
                 self._doing_backlog = True
-                call_id = self._backlog.popleft()
                 self._new_in_a_row = 0
             else:
                 rank, order, call_id = self._queue.get()
-                if call_id is None and self._backlog:
-                    # Stopping: finish the calls that waited first, as with the queue.
+                if call_id is None and self._backlog and not self._stopping.is_set():
+                    # The end marker without stop() (tests): the calls that waited are done first.
                     self._queue.task_done()
                     self._queue.put((rank, order, None))
                     self._new_in_a_row = BACKLOG_EVERY
                     continue
-                if call_id is not None:
-                    self._new_in_a_row += 1
-            try:
-                if call_id is None:
+                if call_id is None or self._stopping.is_set():
+                    # Stopping: no new call is started (one left here stays queued for the next start).
+                    self._queue.task_done()
                     return
+                self._new_in_a_row += 1
+            try:
                 self.stalls.begin(call_id)
                 self._process(call_id)
             except Exception as e:

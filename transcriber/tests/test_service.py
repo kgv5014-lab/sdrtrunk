@@ -257,6 +257,7 @@ def test_calls_left_waiting_are_mixed_in_with_new_ones():
     worker._doing_backlog = False
     worker._backend_factory = lambda config: None
     worker.ready = __import__("threading").Event()
+    worker._stopping = __import__("threading").Event()
     worker.progress = worker_module.Progress()
     worker.stalls = worker_module.StallWatch()
     worker.config = Config()

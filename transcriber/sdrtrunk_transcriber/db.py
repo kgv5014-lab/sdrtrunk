@@ -607,11 +607,19 @@ class Database:
 
     # ---- incident map
 
-    def calls_to_map(self) -> list[int]:
-        """Transcribed calls the map hasn't looked at yet, oldest first."""
+    def calls_to_map(self, since: int | None = None, before: int | None = None) -> list[int]:
+        """Transcribed calls the map hasn't looked at yet, oldest first; heard from `since` and before `before`
+        (unix seconds), if given."""
+        where, params = ["status = 'done'", "map_status IS NULL"], []
+        if since is not None:
+            where.append("call_time >= ?")
+            params.append(since)
+        if before is not None:
+            where.append("call_time < ?")
+            params.append(before)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id FROM calls WHERE status = 'done' AND map_status IS NULL ORDER BY id").fetchall()
+                f"SELECT id FROM calls WHERE {' AND '.join(where)} ORDER BY id", params).fetchall()
         return [row["id"] for row in rows]
 
     def set_map_status(self, call_id: int, status: str | None):

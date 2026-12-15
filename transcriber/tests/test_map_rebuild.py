@@ -319,3 +319,145 @@ def test_a_new_call_log_needs_no_rebuild(tmp_path):
     db = Database(tmp_path / "calls.db")
     assert not db.map_outdated()
     db.close()
+
+
+# ---- review of T11: the window goes first, placement stays in order, no race
+
+
+def run_backlog(worker):
+    """Places the backlog as the worker thread does, in this thread."""
+    while worker._backlog:
+        generation = worker._generation
+        worker._place(worker._backlog.popleft(), "backlog", generation)
+        worker._finish("backlog", generation)
+
+
+def log_at(db, t, transcript="Engine 1 on location"):
+    call_id = db.insert_call({"call_time": t, "received_at": t, "talkgroup": "1",
+                              "talkgroup_label": "Fire Dispatch", "audio_path": "x.mp3"})
+    db.update_call(call_id, status="done", transcript=transcript)
+    return call_id
+
+
+def test_calls_never_placed_from_before_the_window_wait_for_the_recent_ones(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    # Left with no map status by an earlier full rebuild: older than the window, and lower ids.
+    leftovers = [log_at(db, now - (100 - i) * DAY) for i in range(5)]
+    placed = log_call(db, CRASH, now - 5 * DAY)
+    worker.process(placed)
+    waiting = log_at(db, now - 2 * DAY)
+    assert not db.map_outdated()
+
+    # At start (nothing outdated): the recent ones first, the older ones after them.
+    worker._load_backlog()
+    assert list(worker._backlog) == [waiting] and list(worker._older) == leftovers
+    assert worker.progress.get("map")["total"] == 1       # fetch-places.bat waits for these only
+    assert worker.progress.get("map-older")["total"] == 5
+
+    # A rebuild puts the window first again.
+    assert worker.rebuild() == "started"
+    assert list(worker._backlog) == [placed, waiting] and list(worker._older) == leftovers
+    assert db.incidents(hidden=True) == []
+
+
+def test_the_worker_places_the_window_before_older_calls(tmp_path):
+    from test_shutdown import make_config
+    db = Database(tmp_path / "calls.db")
+    now = int(time.time())
+    old = [log_at(db, now - 90 * DAY + i) for i in range(3)]
+    recent = [log_at(db, now - 3600 + i) for i in range(3)]
+    worker = MapWorker(make_config(tmp_path), db, Streets(), None)
+    worker.backlog_rest = 0
+    worker.busy = lambda: False
+    order = []
+    worker.process = lambda call_id: (order.append(call_id), db.set_map_status(call_id, "none"))
+    worker.start()
+    try:
+        assert worker.wait_idle()
+    finally:
+        assert worker.stop()
+    assert order == recent + old
+    assert db.calls_to_map() == []
+
+
+def test_a_new_call_placed_ahead_of_the_backlog_is_looked_at_again_after_it(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    dispatch = log_call(db, "Engine 41 respond to Route 22 at Freemansburg Ave for an MVA", now - 600)
+    on_scene = log_call(db, "Engine 41 on location, two cars, one rollover", now - 300)
+    worker._load_backlog()                              # e.g. left by the update restart
+    assert list(worker._backlog) == [dispatch, on_scene]
+
+    # New, and placed during the backlog's rest: its incident isn't there yet.
+    update = log_call(db, "Engine 41 to County, we have one patient, no entrapment", now)
+    worker._place(update, None)
+    assert db.get_call(update)["map_status"] == "none"
+
+    run_backlog(worker)
+    [incident] = db.incidents(hidden=True)
+    assert [c["id"] for c in incident["calls"]] == [dispatch, on_scene, update]
+    assert db.get_call(update)["map_status"] == "follow-up"
+    assert worker._rebuilding is False and not worker._revisit
+
+
+def test_new_calls_during_a_rebuild_dont_change_what_older_calls_join(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    dispatch = log_call(db, "Engine 41 respond to Route 22 at Freemansburg Ave for an MVA", now - 2 * DAY)
+    on_scene = log_call(db, "Engine 41 on location, two cars, one rollover", now - 2 * DAY + 300)
+    worker.process(dispatch)
+    worker.process(on_scene)
+    assert db.get_call(on_scene)["map_status"] == "follow-up"
+
+    assert worker.rebuild() == "started"
+    # Engine 41 is sent somewhere else now, between two backlog calls.
+    fire = log_call(db, "Engine 41 respond to North 3rd and Northampton for a structure fire", now)
+    gen = worker._generation
+    worker._place(worker._backlog.popleft(), "backlog", gen)
+    worker._place(fire, None)
+    run_backlog(worker)
+
+    assert db.get_call(on_scene)["map_status"] == "follow-up"
+    crash = next(i for i in db.incidents(hidden=True) if i["nature"] == "MVA")
+    assert [c["id"] for c in crash["calls"]] == [dispatch, on_scene]
+    # Once done, new calls know what the backlog heard, and what they heard themselves stays.
+    assert worker._released["engine 41"][0] == now
+
+
+def test_a_second_request_while_the_worker_runs_carries_on(tmp_path, monkeypatch):
+    from test_shutdown import log_calls, make_config
+    db = Database(tmp_path / "calls.db")
+    log_calls(db, 150)
+    streets = Streets()
+    streets._stamp = 1
+    worker = MapWorker(make_config(tmp_path), db, streets, None)
+    worker.backlog_rest = 0
+    worker.busy_pause_s = 0
+
+    def process(call_id):
+        time.sleep(0.003)
+        db.set_map_status(call_id, "none")
+
+    worker.process = process
+    slow = db.calls_to_map
+
+    def calls_to_map(**kw):
+        time.sleep(0.3)         # a scan of a big call log; the worker finishes calls meanwhile
+        return slow(**kw)
+
+    worker.start()
+    try:
+        time.sleep(0.1)
+        monkeypatch.setattr(db, "calls_to_map", calls_to_map)
+        streets._stamp = 2                              # a new street list
+        assert worker.rebuild() == "started"
+        assert worker._rebuilding
+        assert worker.rebuild() == "running"            # the same list again
+        assert worker.wait_idle()
+        assert worker._rebuilding is False
+    finally:
+        assert worker.stop()

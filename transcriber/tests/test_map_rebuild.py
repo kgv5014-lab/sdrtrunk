@@ -1,0 +1,321 @@
+"""Map rebuilds are cheap and rare: only the last [map] rebuild_days are placed again, a second request keeps
+the progress of the first, the catch-up rests while Whisper is busy, and clearing the map leaves the search
+index alone."""
+
+import json
+import sqlite3
+import threading
+import time
+
+from sdrtrunk_transcriber.config import Config
+from sdrtrunk_transcriber.db import MAP_VERSION, Database
+from sdrtrunk_transcriber.incidents import MapWorker
+
+from test_incidents import GEO, gaz, log_call  # noqa: F401  (gaz is a fixture)
+from test_shutdown import Streets
+
+DAY = 86400
+FIRE = "Engine 41 respond North 3rd and Northampton for a structure fire"
+CRASH = "Respond Route 22 at Freemansburg Ave for an MVA"
+
+
+def make_worker(tmp_path, gazetteer, days=30):
+    config = Config()
+    config.base_dir = tmp_path
+    config.map.online_lookup = False
+    config.map.rebuild_days = days
+    return MapWorker(config, Database(tmp_path / "calls.db"), gazetteer, None)
+
+
+def drain(worker):
+    """Places what the rebuild left to place, as the worker thread would."""
+    while worker._backlog:
+        worker.process(worker._backlog.popleft())
+
+
+def test_a_rebuild_places_only_the_recent_calls_again(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    old = log_call(db, FIRE, now - 60 * DAY)
+    recent = log_call(db, CRASH, now - 2 * DAY)
+    worker.process(old)
+    worker.process(recent)
+    [crash_before, fire_before] = db.incidents(hidden=True)
+    assert db.get_call(old)["map_status"] == db.get_call(recent)["map_status"] == "placed"
+    for incident in (crash_before, fire_before):
+        db.store_summary({"kind": "incident", "ref_id": incident["id"], "basis": "x", "summary": "s", "made_at": 1})
+
+    assert worker.rebuild() == "started"
+    # The old incident and its call are left as they were; the recent one is placed again.
+    assert list(worker._backlog) == [recent]
+    assert db.get_call(old)["map_status"] == "placed" and db.get_call(recent)["map_status"] is None
+    assert [i["id"] for i in db.incidents(hidden=True)] == [fire_before["id"]]
+    # The old incident keeps its summary; the one placed again gets a new one.
+    assert db.get_summary("incident", fire_before["id"]) is not None
+    assert db.get_summary("incident", crash_before["id"]) is None
+    assert worker.progress.get("map")["total"] == 1
+
+    drain(worker)
+    after = db.incidents(hidden=True)
+    assert sorted(i["label"] for i in after) == sorted([fire_before["label"], crash_before["label"]])
+    assert next(i for i in after if i["label"] == fire_before["label"])["id"] == fire_before["id"]
+
+    # 0 days: everything, as before.
+    worker.config.map.rebuild_days = 0
+    worker.rebuild()
+    assert list(worker._backlog) == [old, recent]
+
+
+def test_an_incident_going_at_the_cutoff_is_placed_again_whole(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    cutoff = int(time.time()) - 30 * DAY
+    before = log_call(db, FIRE, cutoff - 600)
+    during = log_call(db, "Engine 41 on location North 3rd and Northampton, working fire", cutoff + 600)
+    earlier = log_call(db, CRASH, cutoff - 3 * 3600)
+    for call_id in (earlier, before, during):
+        worker.process(call_id)
+    assert len(db.incidents(hidden=True)) == 2
+
+    assert db.clear_map(cutoff) == cutoff - 600
+    assert db.calls_to_map() == [before, during]
+    [kept] = db.incidents(hidden=True)
+    assert [c["id"] for c in kept["calls"]] == [earlier]
+    for call_id in db.calls_to_map():
+        worker.process(call_id)
+    fire = next(i for i in db.incidents(hidden=True) if i["id"] != kept["id"])
+    assert [c["id"] for c in fire["calls"]] == [before, during]
+
+
+def test_a_second_rebuild_request_keeps_the_progress_made(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    ids = [log_call(db, FIRE if i % 2 else CRASH, now - DAY + i * 7200) for i in range(6)]
+    for call_id in ids:
+        worker.process(call_id)
+
+    assert worker.rebuild() == "started"
+    for _ in range(3):                                  # half way through
+        worker.process(worker._backlog.popleft())
+    placed = [db.get_call(c)["map_status"] for c in ids[:3]]
+    assert None not in placed
+
+    # Asked again with the same street list (fetch-places.bat run twice): it goes on where it was.
+    assert worker.rebuild() == "running"
+    assert list(worker._backlog) == ids[3:]
+    assert [db.get_call(c)["map_status"] for c in ids[:3]] == placed
+    assert worker.progress.get("map")["total"] == 6       # the same catch-up job, not a new one
+
+    # A new street list since it began: that one starts over.
+    geo = tmp_path / "places-geo.json"
+    geo.write_text(json.dumps(GEO) + " ", encoding="utf-8")
+    assert gaz.reload_if_changed()
+    assert worker.rebuild() == "started"
+    assert list(worker._backlog) == ids
+
+    # Once finished, a request is a new rebuild.
+    drain(worker)
+    worker._rebuilding = False      # the worker thread notes the end (not running in this test)
+    assert worker.rebuild() == "started"
+
+
+def test_a_running_worker_finishes_a_rebuild_then_takes_a_new_one(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    worker.backlog_rest = 0
+    db = worker.db
+    now = int(time.time())
+    ids = [log_call(db, CRASH, now - DAY + i * 7200) for i in range(3)]
+    worker.start()
+    try:
+        assert worker.wait_idle()
+        assert worker.rebuild() == "started"
+        assert worker.wait_idle()
+        assert worker._rebuilding is False
+        assert [db.get_call(c)["map_status"] for c in ids] == ["placed"] * 3
+        assert worker.rebuild() == "started"
+        assert worker.wait_idle()
+    finally:
+        assert worker.stop()
+    assert len(db.incidents(hidden=True)) == 3
+
+
+def test_the_catch_up_rests_while_whisper_is_busy_and_new_calls_go_first(tmp_path):
+    from test_shutdown import log_calls, make_config
+    db = Database(tmp_path / "calls.db")
+    backlog = log_calls(db, 3)
+    new = log_calls(db, 1, status="queued")[0]
+    worker = MapWorker(make_config(tmp_path), db, Streets(), None)
+    worker.backlog_rest = 0
+    worker.busy_pause_s = 0.6
+    asked = []
+    worker.busy = lambda: asked.append(1) or True
+    done, first = [], threading.Event()
+
+    def process(call_id):
+        done.append((call_id, time.monotonic()))
+        db.set_map_status(call_id, "placed")
+        first.set()
+
+    worker.process = process
+    worker.start()
+    try:
+        assert first.wait(5)
+        db.update_call(new, status="done", transcript="Engine 5 on location")
+        submitted = time.monotonic()
+        worker.submit(new)
+        assert worker.wait_idle()
+    finally:
+        assert worker.stop()
+    order = [c for c, _ in done]
+    times = dict(done)
+    # The new call was placed during the rest, before the next call of the catch-up, and at once.
+    assert order == [backlog[0], new, backlog[1], backlog[2]]
+    assert times[new] - submitted < 0.4
+    # Each call of the catch-up waited out the pause after the one before it.
+    assert times[backlog[1]] - times[backlog[0]] >= 0.55
+    assert times[backlog[2]] - times[backlog[1]] >= 0.55
+    assert asked
+
+
+def test_the_catch_up_rests_as_long_as_each_call_took(tmp_path):
+    from test_shutdown import log_calls, make_config
+    db = Database(tmp_path / "calls.db")
+    backlog = log_calls(db, 3)
+    worker = MapWorker(make_config(tmp_path), db, Streets(), None)
+    worker.busy = lambda: False
+    done = []
+
+    def process(call_id):
+        time.sleep(0.25)
+        done.append(time.monotonic())
+        db.set_map_status(call_id, "placed")
+
+    worker.process = process
+    worker.start()
+    try:
+        assert worker.wait_idle()
+    finally:
+        assert worker.stop()
+    assert len(done) == len(backlog)
+    # 0.25 s of work, then 0.25 s of rest, before the next one's 0.25 s.
+    assert done[1] - done[0] >= 0.45 and done[2] - done[1] >= 0.45
+
+
+def test_whisper_waiting_is_read_from_the_call_log(tmp_path):
+    from test_shutdown import log_calls
+    db = Database(tmp_path / "calls.db")
+    log_calls(db, 2)
+    assert db.transcriptions_waiting() is False
+    log_calls(db, 1, status="queued")
+    assert db.transcriptions_waiting() is True
+
+
+def fts_segments(path):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT COUNT(*), SUM(LENGTH(block)) FROM calls_fts_data").fetchone()
+    finally:
+        conn.close()
+
+
+def test_clearing_the_map_leaves_the_search_index_alone(tmp_path):
+    from test_shutdown import log_calls
+    path = tmp_path / "calls.db"
+    db = Database(path)
+    ids = log_calls(db, 30)
+    for call_id in ids:
+        db.set_map_status(call_id, "none")
+    db.close()
+    index = fts_segments(path)
+
+    db = Database(path)
+    db.clear_map()
+    db.clear_map(int(time.time()) - DAY)
+    assert db.calls_to_map() == ids
+    db.close()
+    assert fts_segments(path) == index          # not one call re-indexed
+
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO calls_fts(calls_fts, rank) VALUES ('integrity-check', 1)")    # raises if not
+    conn.close()
+    db = Database(path)
+    assert [c["id"] for c in db.search("Engine 7")] == [ids[7]]
+    # The indexed text still follows a fixed transcript.
+    db.update_call(ids[7], transcript="Ladder 9 on location")
+    assert db.search("Engine 7") == [] and [c["id"] for c in db.search("Ladder")] == [ids[7]]
+    db.close()
+
+
+def test_an_older_call_log_gets_the_narrower_search_trigger(tmp_path):
+    from test_shutdown import log_calls
+    path = tmp_path / "calls.db"
+    db = Database(path)
+    ids = log_calls(db, 3)
+    db.close()
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "DROP TRIGGER calls_au; "
+        "CREATE TRIGGER calls_au AFTER UPDATE ON calls BEGIN "
+        "INSERT INTO calls_fts(calls_fts, rowid, transcript, talkgroup_label, talker_alias) "
+        "VALUES ('delete', old.id, old.transcript, old.talkgroup_label, old.talker_alias); "
+        "INSERT INTO calls_fts(rowid, transcript, talkgroup_label, talker_alias) "
+        "VALUES (new.id, new.transcript, new.talkgroup_label, new.talker_alias); END;")
+    conn.close()
+
+    db = Database(path)
+    db.close()
+    conn = sqlite3.connect(path)
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'calls_au'").fetchone()[0]
+    conn.close()
+    assert "UPDATE OF transcript, talkgroup_label, talker_alias" in sql
+    index = fts_segments(path)
+    db = Database(path)
+    for call_id in ids:
+        db.set_map_status(call_id, "placed")
+    db.clear_map()
+    db.close()
+    assert fts_segments(path) == index
+
+
+def test_an_update_to_the_map_rebuilds_only_the_recent_calls_once(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    old = log_call(db, FIRE, now - 90 * DAY)
+    recent = log_call(db, CRASH, now - DAY)
+    worker.process(old)
+    worker.process(recent)
+    [_, fire] = db.incidents(hidden=True)
+    db.close()
+    conn = sqlite3.connect(tmp_path / "calls.db")
+    conn.execute(f"PRAGMA user_version = {MAP_VERSION - 1}")
+    conn.commit()
+    conn.close()
+
+    # Opening the call log changes nothing yet: the map worker does it, for the recent calls only.
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    assert db.map_outdated() and len(db.incidents(hidden=True)) == 2
+    worker.backlog_rest = 0
+    worker.start()
+    try:
+        assert worker.wait_idle()
+    finally:
+        assert worker.stop()
+    assert not db.map_outdated()
+    incidents = db.incidents(hidden=True)
+    assert len(incidents) == 2 and fire["id"] in [i["id"] for i in incidents]
+    assert db.get_call(recent)["map_status"] == "placed"
+    db.close()
+
+    db = Database(tmp_path / "calls.db")
+    assert not db.map_outdated()                # only once
+    db.close()
+
+
+def test_a_new_call_log_needs_no_rebuild(tmp_path):
+    db = Database(tmp_path / "calls.db")
+    assert not db.map_outdated()
+    db.close()

@@ -925,13 +925,14 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
 
     @app.post("/api/map/rebuild")
     def rebuild_map(request: Request):
-        """Places every call again, e.g. after places.csv or places-geo.json changed."""
+        """Places the calls of the last [map] rebuild_days again, e.g. after places.csv or places-geo.json
+        changed. {"rebuild": "started"}, or "running" when one is still going with the same street list."""
         if not _is_loopback(request.client.host if request.client else None):
             raise HTTPException(403, "Only from this computer")
         worker = _map_worker(request)
         worker.gazetteer.reload_if_changed()
-        worker.rebuild()
-        return {"queued": worker.queue_size()}
+        state = worker.rebuild()
+        return {"rebuild": state, "queued": worker.queue_size()}
 
     @app.get("/api/progress")
     def progress_now(request: Request):

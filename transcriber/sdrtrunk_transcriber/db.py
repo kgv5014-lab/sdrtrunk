@@ -263,7 +263,9 @@ CREATE TRIGGER IF NOT EXISTS calls_ad AFTER DELETE ON calls BEGIN
     INSERT INTO calls_fts(calls_fts, rowid, transcript, talkgroup_label, talker_alias)
     VALUES ('delete', old.id, old.transcript, old.talkgroup_label, old.talker_alias);
 END;
-CREATE TRIGGER IF NOT EXISTS calls_au AFTER UPDATE ON calls BEGIN
+-- Only when the indexed text changes: the map marks every call it looks at (map_status), and a map
+-- rebuild resets thousands of them at once, which must not re-index each one's transcript.
+CREATE TRIGGER IF NOT EXISTS calls_au AFTER UPDATE OF transcript, talkgroup_label, talker_alias ON calls BEGIN
     INSERT INTO calls_fts(calls_fts, rowid, transcript, talkgroup_label, talker_alias)
     VALUES ('delete', old.id, old.transcript, old.talkgroup_label, old.talker_alias);
     INSERT INTO calls_fts(rowid, transcript, talkgroup_label, talker_alias)
@@ -279,6 +281,8 @@ END;
 # 6: highway mile markers ("337.5 Route 22 East") placed (mileposts.py).
 # 7: the map's area grew north to Blue Mountain (Bangor, Pen Argyl, Wind Gap); "not found" lookups made
 #    with the old, smaller area are asked again.
+# A bump is carried out by the map worker when it starts (MapWorker.start), for the last [map] rebuild_days
+# only, like any rebuild; older incidents stay as they were placed.
 MAP_VERSION = 7
 
 CALL_FIELDS = (
@@ -300,11 +304,18 @@ class Database:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # A new call log has nothing on the map to rebuild.
+        fresh = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'calls'").fetchone() is None
         self._conn.executescript(SCHEMA)
-        self._migrate()
+        self._migrate(fresh)
         try:
             had_fts = self._conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'calls_fts'").fetchone() is not None
+            update_trigger = self._conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'calls_au'").fetchone()
+            if update_trigger and "UPDATE OF" not in update_trigger[0].upper():
+                # Older call logs re-indexed a call on any change, even of its map status (FTS_SCHEMA).
+                self._conn.execute("DROP TRIGGER calls_au")
             self._conn.executescript(FTS_SCHEMA)
             if not had_fts:
                 # Index calls that were logged before the search index existed.
@@ -315,7 +326,7 @@ class Database:
             self.has_fts = False
         self._conn.commit()
 
-    def _migrate(self):
+    def _migrate(self, fresh: bool = False):
         """Adds columns introduced after a call log was first created."""
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(calls)")}
         if "transcript_raw" not in columns:
@@ -374,15 +385,11 @@ class Database:
         self._conn.execute("UPDATE incidents SET nature = 'MVA' WHERE nature = 'Vehicle crash'")
         version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if version < MAP_VERSION:
-            # How calls are placed and sorted changed: place every call again (lookups stay cached).
-            self._conn.execute("DELETE FROM call_places")
-            self._conn.execute("DELETE FROM incidents")
-            self._conn.execute("DELETE FROM summaries WHERE kind = 'incident'")
-            self._conn.execute("DELETE FROM incident_updates")
-            self._conn.execute("UPDATE calls SET map_status = NULL WHERE map_status IS NOT NULL")
-            if version < 7:
+            if fresh:
+                self._conn.execute(f"PRAGMA user_version = {MAP_VERSION}")
+            elif version < 7:
+                # Asked again until the map worker rebuilds the map and records the version (clear_map).
                 self._conn.execute("DELETE FROM geocode_cache WHERE lat IS NULL")
-            self._conn.execute(f"PRAGMA user_version = {MAP_VERSION}")
 
     def close(self):
         with self._lock:
@@ -609,7 +616,7 @@ class Database:
 
     def set_map_status(self, call_id: int, status: str | None):
         with self._lock:
-            # A direct UPDATE of one column; the search-index trigger only re-indexes the same text.
+            # Not an indexed column, so the search index is left alone (FTS_SCHEMA).
             self._conn.execute("UPDATE calls SET map_status = ? WHERE id = ?", (status, call_id))
             self._conn.commit()
 
@@ -788,16 +795,50 @@ class Database:
                                       (incident_id,)).fetchall()
         return [row["precision"] for row in rows]
 
-    def clear_map(self):
-        """Forgets every incident so all calls are placed again (after editing the street list)."""
+    def transcriptions_waiting(self) -> bool:
+        """Whether Whisper has calls waiting; the map's catch-up rests then (MapWorker)."""
         with self._lock:
-            self._conn.execute("DELETE FROM call_places")
-            self._conn.execute("DELETE FROM incidents")
-            # Incident ids are handed out again; their summaries are written afresh.
-            self._conn.execute("DELETE FROM summaries WHERE kind = 'incident'")
-            self._conn.execute("DELETE FROM incident_updates")
-            self._conn.execute("UPDATE calls SET map_status = NULL WHERE map_status IS NOT NULL")
+            return self._conn.execute("SELECT 1 FROM calls WHERE status = 'queued' LIMIT 1").fetchone() is not None
+
+    def map_outdated(self) -> bool:
+        """Whether how calls are placed changed (MAP_VERSION) since the map was last rebuilt."""
+        with self._lock:
+            return self._conn.execute("PRAGMA user_version").fetchone()[0] < MAP_VERSION
+
+    def clear_map(self, since: int | None = None) -> int | None:
+        """Forgets incidents so their calls are placed again (after editing the street list): those still
+        going at `since` (unix seconds) or later, and the map status of every call from then on. Older
+        incidents and their calls stay as they are. None: every incident. Returns the time it cleared from,
+        moved back to the start of an incident that was going at `since`, so none is cut in two."""
+        with self._lock:
+            if since is None:
+                gone, calls = "1", "map_status IS NOT NULL"
+            else:
+                while True:
+                    row = self._conn.execute("SELECT MIN(first_time) FROM incidents WHERE last_time >= ?",
+                                             (since,)).fetchone()
+                    if row[0] is None or row[0] >= since:
+                        break
+                    since = row[0]
+                gone = f"last_time >= {int(since)}"
+                calls = f"call_time >= {int(since)} AND map_status IS NOT NULL"
+            gone_ids = f"SELECT id FROM incidents WHERE {gone}"
+            # Calls in those incidents are placed again too (they all fall after `since` anyway).
+            self._conn.execute("UPDATE calls SET map_status = NULL WHERE map_status IS NOT NULL AND id IN "
+                               f"(SELECT call_id FROM call_places WHERE incident_id IN ({gone_ids}))")
+            self._conn.execute(f"UPDATE calls SET map_status = NULL WHERE {calls}")
+            self._conn.execute(f"DELETE FROM call_places WHERE incident_id IN ({gone_ids})")
+            # What the map noted for calls not on an incident ("unplaced"), from then on.
+            self._conn.execute("DELETE FROM call_places WHERE id IN (SELECT p.id FROM call_places p "
+                               "JOIN calls c ON c.id = p.call_id WHERE c.map_status IS NULL)")
+            self._conn.execute(f"DELETE FROM incidents WHERE {gone}")
+            # Incident ids are handed out again: summaries and notes of any incident no longer on the map go,
+            # and are written afresh.
+            self._conn.execute("DELETE FROM summaries WHERE kind = 'incident' AND ref_id NOT IN (SELECT id FROM incidents)")
+            self._conn.execute("DELETE FROM incident_updates WHERE incident_id NOT IN (SELECT id FROM incidents)")
+            self._conn.execute(f"PRAGMA user_version = {MAP_VERSION}")
             self._conn.commit()
+        return since
 
     # ---- incident history (history.py)
 

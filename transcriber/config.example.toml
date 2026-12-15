@@ -188,6 +188,9 @@ incident_radius_m = 500
 # its latest call. Ops channels carry many incidents at once, so they are left out.
 follow_channels = ["Tac", "Fireground"]
 channel_window_minutes = 60
+# A map rebuild (after fetch-places.bat, or an update that changes how calls are placed) places the calls of
+# this many days again, gently, in the background. Older incidents stay as they are. 0 = all calls (slow).
+rebuild_days = 30
 
 [aircraft]
 # Helicopters on the incident map, from an ADS-B receiver on your network (readsb, tar1090, ultrafeeder).

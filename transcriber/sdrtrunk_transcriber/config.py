@@ -243,6 +243,9 @@ class MapConfig:
     # after its latest call. Ops channels carry many incidents at once, so they are not followed.
     follow_channels: list = field(default_factory=lambda: ["Tac", "Fireground"])
     channel_window_minutes: int = 60
+    # A map rebuild (a new street list, or an update that changes how calls are placed) places the calls of
+    # this many days again; older incidents stay as they were placed. 0 = all calls (slow on a big call log).
+    rebuild_days: int = 30
     # Map background tiles.
     tiles_url: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 

@@ -1,0 +1,17 @@
+\Processor(_Total)\% Processor Time
+\System\Processor Queue Length
+\Memory\Available MBytes
+\Memory\Committed Bytes
+\Memory\% Committed Bytes In Use
+\Memory\Pages/sec
+\Memory\Pages Input/sec
+\Memory\Page Faults/sec
+\PhysicalDisk(_Total)\% Disk Time
+\Process(java*)\% Processor Time
+\Process(java*)\Page Faults/sec
+\Process(java*)\Working Set
+\Process(python*)\% Processor Time
+\Process(python*)\Working Set
+\Process(ollama*)\% Processor Time
+\Process(ollama*)\Working Set
+\Process(MsMpEng*)\% Processor Time

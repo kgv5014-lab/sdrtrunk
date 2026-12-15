@@ -26,6 +26,8 @@ ALREADY_RUNNING_EXIT = 2
 STARTUP_FAILURE_EXIT = 3
 # What binding a port in use fails with (Windows: WSAEADDRINUSE).
 PORT_TAKEN_ERRORS = {errno.EADDRINUSE, 10048}
+# Connections that may wait for the web server while it starts (uvicorn's own default).
+BACKLOG = 2048
 
 
 def add_nvidia_dll_dirs():
@@ -106,9 +108,14 @@ def main():
 
 def claim_port(host: str, port: int) -> list[socket.socket] | None:
     """Takes the web server's port, bound the way uvicorn binds it on its own (no SO_REUSEADDR on Windows,
-    IPv6 sockets IPv6-only), and keeps it until uvicorn starts listening on these same sockets, so there is
-    no moment in which another copy could take it. None when the port is already taken: another copy of the
-    transcriber is running, or still starting (it holds the port from its first second)."""
+    IPv6 sockets IPv6-only), and keeps it until uvicorn serves on these same sockets, so there is no moment
+    in which another copy could take it. None when the port is already taken: another copy of the
+    transcriber is running, or still starting (it holds the port from its first second).
+
+    The sockets listen at once, so even a copy that hangs while starting shows in netstat as LISTENING under
+    its own process id, and the watchdog's port-holder lookup can find and stop it. Connections meanwhile
+    wait unanswered until uvicorn serves them, which the watchdog's check (with its timeout) reads as not
+    answering, as before."""
     infos = socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
     sockets = []
     try:
@@ -120,6 +127,8 @@ def claim_port(host: str, port: int) -> list[socket.socket] | None:
             if family == socket.AF_INET6 and hasattr(socket, "IPPROTO_IPV6"):
                 sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             sock.bind(address)
+        for sock in sockets:
+            sock.listen(BACKLOG)
     except OSError as e:
         for sock in sockets:
             sock.close()

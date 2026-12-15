@@ -4,7 +4,9 @@ log or starts a worker (two copies on one call log did the work twice, 2026-12-1
 Only OS-chosen free loopback ports, held by the test; no model, no real call log; everything in tmp_path."""
 
 import logging
+import os
 import socket
+import subprocess
 import sys
 
 import pytest
@@ -77,6 +79,23 @@ def test_a_copy_still_starting_counts_as_running():
     assert again is not None
     for sock in again:
         sock.close()
+
+
+def test_a_copy_still_starting_can_be_found_by_the_watchdog():
+    """A copy that hangs while loading Whisper still holds the port; it listens from the start, so netstat lists
+    it as LISTENING under its own process id and the watchdog's port-holder lookup can stop it."""
+    claimed = entry.claim_port("127.0.0.1", 0)
+    try:
+        port = claimed[0].getsockname()[1]
+        assert all(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) for sock in claimed)
+        if sys.platform == "win32":
+            from sdrtrunk_transcriber.watchdog import NO_WINDOW, listening_pids
+            netstat = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
+                                     creationflags=NO_WINDOW, timeout=60).stdout
+            assert os.getpid() in listening_pids(netstat, port)
+    finally:
+        for sock in claimed:
+            sock.close()
 
 
 def test_other_port_trouble_is_not_taken_for_a_running_copy(monkeypatch):

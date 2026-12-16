@@ -36,8 +36,8 @@ the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are
 
 ## Merged, not yet deployed
 
-Note for the next update: `update-sdrtrunk-plus.bat` says 'Already up to date' because these are local commits, not
-GitHub's; type Y at 'Rebuild and reinstall anyway?' (T13 fixes this). It will also download the 9 new Java libraries.
+Note for the next update: with T13 the updater has no record yet of what is installed, so it says so and builds
+without asking. It will also download the 9 new Java libraries (S1).
 
 
 - T1 (2026-12-14): watchdog checks SDRTrunk without PowerShell; reaches the live transcriber with the next
@@ -46,6 +46,7 @@ GitHub's; type Y at 'Rebuild and reinstall anyway?' (T13 fixes this). It will al
 - T9 (2026-12-15): a second transcriber copy refuses to start; reaches the live transcriber with the next update.
 - T10 (2026-12-15): test network guard (tests only; nothing to deploy).
 - T8 (2026-12-15): clean transcriber shutdown; reaches the live transcriber with the next update.
+- T13 (2026-12-16): the updater remembers what it last installed (takes effect with the next update itself).
 - S2 (2026-12-16): test fix only (nothing to deploy).
 - T3 (2026-12-14): `tools/drop-report` (runs from the repository; nothing to deploy).
 

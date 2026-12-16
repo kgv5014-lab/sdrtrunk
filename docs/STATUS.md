@@ -46,6 +46,7 @@ without asking. It will also download the 9 new Java libraries (S1).
 - T9 (2026-12-15): a second transcriber copy refuses to start; reaches the live transcriber with the next update.
 - T10 (2026-12-15): test network guard (tests only; nothing to deploy).
 - T8 (2026-12-15): clean transcriber shutdown; reaches the live transcriber with the next update.
+- T12 (2026-12-16): map rebuild edge cases after a restart (round 1); reaches the live transcriber with the next update.
 - T13 (2026-12-16): the updater remembers what it last installed (takes effect with the next update itself).
 - S2 (2026-12-16): test fix only (nothing to deploy).
 - T3 (2026-12-14): `tools/drop-report` (runs from the repository; nothing to deploy).
@@ -57,7 +58,8 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master + S2 + T12 at 0dc3a110, 2026-12-16): 786 tests, 786 passed, 0 failed, about 5 minutes on a
-  quiet PC (40-50 minutes when the PC is out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s)
-  can fail when the PC is starved; re-run them alone before calling them real.
-- **Java:** not yet measured (task S1: blocked, `--offline` build lacks 9 libraries added upstream in 384184df; needs the user's Yes to download).
+- **Transcriber** (master + T12 round 1, 28470365, 2026-12-16, SDRTrunk and the transcriber stopped): 780 tests,
+  780 passed, 0 failed, 96 s. With the live system running expect about 5 minutes (40-50 minutes when the PC is
+  out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
+  re-run them alone before calling them real.
+- **Java:** S1 running (2026-12-16, user said Yes to downloading the 9 libraries added upstream in 384184df).

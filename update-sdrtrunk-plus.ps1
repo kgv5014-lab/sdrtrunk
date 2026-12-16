@@ -3,13 +3,15 @@
 # 1. Waits until SDRTrunk and the transcriber are closed (or closes them when asked).
 # 2. Uses the code in this folder's git repository, which is where changes are made and committed. When GitHub
 #    has commits this PC lacks, it takes them first (fast-forward only); commits made on this PC are kept, and
-#    without internet it builds what is here. Uncommitted edits stop the update.
+#    without internet it builds what is here. Uncommitted edits stop the update. Then it compares the code with
+#    the version installed last (kept in update-installed-commit.txt next to this folder). If they are the same
+#    it asks before building again; otherwise it builds.
 # 3. Builds SDRTrunk (gradlew runtimeZipCurrent). The old program is kept in sdrtrunk-previous-image
 #    next to this folder and put back if the build fails.
 # 4. Copies the new transcriber files into the transcriber folder. Settings and data are never copied
 #    over: config.toml, vocabulary.txt, codes.csv, corrections.csv, places files, paging_tones.csv and the
 #    data, ab-samples, blank-samples and .venv folders. Python packages are updated only when the
-#    requirements files changed.
+#    requirements files differ from the ones in the transcriber folder.
 #
 # Gradle's output goes to update-log.txt next to this folder. While it builds, a line shows the time so far,
 # a bar based on how long the last build took (kept in update-build-time.txt) and what Gradle is doing.
@@ -49,6 +51,8 @@ $imageDir = Join-Path $repo 'build\image'
 $previousImage = Join-Path $parent 'sdrtrunk-previous-image'
 $log = Join-Path $parent 'update-log.txt'
 $buildTimeFile = Join-Path $parent 'update-build-time.txt'
+# The commit that was last built and installed. Written only after a build and transcriber copy worked.
+$installedFile = Join-Path $parent 'update-installed-commit.txt'
 # Background mode (boot-on.bat): while this file is there the watchdog restarts nothing, and the boot
 # task doesn't count the programs being closed as a failure.
 $bootTaskName = 'SDRTrunk Plus (boot)'
@@ -133,6 +137,11 @@ function Get-RunningPrograms {
     }
 }
 
+# Get-InstalledCommit, Save-InstalledCommit, Get-UpdatePlan, Test-RequirementsChanged and Get-DoneText.
+$decisionScript = Join-Path $repo 'tools\update\update-decision.ps1'
+if (-not (Test-Path $decisionScript)) { Stop-Update "Missing $decisionScript. Nothing was changed." }
+. $decisionScript
+
 Write-Host 'SDRTrunk Plus updater' -ForegroundColor Green
 Note "SDRTrunk code:      $repo"
 Note "Transcriber folder: $TranscriberDir"
@@ -173,7 +182,6 @@ if ((git rev-parse --abbrev-ref HEAD).Trim() -ne $Branch) {
     git checkout $Branch
     if ($LASTEXITCODE -ne 0) { Stop-Update "Could not switch to the $Branch branch. Nothing was changed." }
 }
-$old = (git rev-parse HEAD).Trim()
 git fetch origin $Branch
 if ($LASTEXITCODE -ne 0) {
     Note 'Could not reach GitHub, so this builds the code already on this PC.'
@@ -189,9 +197,11 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 $new = (git rev-parse HEAD).Trim()
+$installed = Get-InstalledCommit $installedFile
+$plan = Get-UpdatePlan -Repo $repo -Installed $installed -Head $new
 
-if ($old -eq $new) {
-    Note 'Already up to date.'
+if ($plan.State -eq 'UpToDate') {
+    Note "Already up to date: $($new.Substring(0, 7)) is the version installed last."
     $answer = Read-Host '   Rebuild and reinstall anyway? Type Y for yes, Enter to stop'
     if ($answer -notmatch '^[yY]') {
         Write-Host ''
@@ -202,9 +212,16 @@ if ($old -eq $new) {
         }
         exit 0
     }
+} elseif ($plan.State -eq 'Behind') {
+    Note "New changes since the version installed last ($($installed.Substring(0, 7))):"
+    if ($plan.Changes.Count -eq 0) { Note '  (merges only)' }
+    $plan.Changes | ForEach-Object { Note "  $_" }
+} elseif ($plan.State -eq 'Unrelated') {
+    Note "The version installed last ($($installed.Substring(0, 7))) is not in the code's history any more."
+    Note "Building and installing $(git log -1 --oneline $new)"
 } else {
-    Note 'New changes:'
-    git log --oneline --no-merges "$old..$new" | ForEach-Object { Note "  $_" }
+    Note 'This PC has no record of which version was installed last.'
+    Note "Building and installing $(git log -1 --oneline $new)"
 }
 
 Step 'Building SDRTrunk (a few minutes)'
@@ -241,12 +258,15 @@ if ($oldImageName -and $oldImageName -ne $newImage.Name) {
 Step 'Installing the new transcriber files'
 $source = Join-Path $repo 'transcriber'
 $excludeDirs = $keepDirs | ForEach-Object { Join-Path $source $_ }
+# Checked before the copy, which overwrites the requirements files in the transcriber folder.
+$packagesChanged = Test-RequirementsChanged -Source $source -Target $TranscriberDir
 robocopy $source $TranscriberDir /E /XF $keepFiles /XD $excludeDirs /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Stop-Update "Copying the transcriber files failed (robocopy code $LASTEXITCODE). SDRTrunk itself is updated." }
 Note 'Copied. Your settings, codes, vocabulary, places and call history were left alone.'
+try { Save-InstalledCommit -Path $installedFile -Commit $new }
+catch { Write-Host "   Could not write $installedFile, so the next update builds again. ($($_.Exception.Message))" -ForegroundColor Yellow }
 
-git diff --quiet $old $new -- transcriber/requirements.txt transcriber/requirements-gpu.txt
-if ($LASTEXITCODE -ne 0) {
+if ($packagesChanged) {
     Note 'The Python package list changed, updating packages'
     Push-Location $TranscriberDir
     & .\.venv\Scripts\python.exe -m pip install --disable-pip-version-check -q -r requirements.txt -r requirements-gpu.txt
@@ -276,7 +296,7 @@ try {
 }
 
 Write-Host ''
-Write-Host "Done. Updated $($old.Substring(0, 7)) to $($new.Substring(0, 7))." -ForegroundColor Green
+Write-Host (Get-DoneText -Installed $installed -New $new) -ForegroundColor Green
 if ($bootTask) {
     # boot-on.bat is in use: start everything again the same way, with no windows.
     if (Start-BootTask) {

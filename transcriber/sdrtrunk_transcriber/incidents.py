@@ -473,6 +473,9 @@ class MapWorker:
         # What each call of the call log did to units and channels (_said), by call id, with what it was worked
         # out from: each backlog call looks back over the calls just before it, so most are seen many times.
         self._said_cache: dict[int, tuple[tuple, list]] = {}
+        # Per stream, the time from which _hear_log has not yet heard the call log: up to there, its state has
+        # every call looked at before (and the calls it placed since). None: nothing heard yet.
+        self._log_upto: dict[str, int | None] = {"backlog": None, "older": None}
         self._rest_until = 0.0
         self.backlog_rest = BACKLOG_REST
         self.busy_pause_s = BUSY_PAUSE_S
@@ -588,6 +591,7 @@ class MapWorker:
             for claims, released in self._states.values():
                 claims.clear()
                 released.clear()
+            self._log_upto = dict.fromkeys(self._log_upto)
             self._rebuilding, self._rebuild_stamp = True, stamp
             self._backlog_loaded = False
             self._load_since = since
@@ -709,11 +713,16 @@ class MapWorker:
         did to units and channels (process()), as placing in time order would have heard. Those were placed by
         an earlier run (before a restart), by another stream, or by this one (heard again, the same)."""
         t, own = call["call_time"], (call["call_time"], call["id"])
+        start = t - self._span()
+        upto = self._log_upto.get(stream)
+        if upto is not None and start <= upto <= t:
+            start = upto        # the calls before were heard for the stream's last call (the hour overlaps)
+        self._log_upto[stream] = t
         states = self._states[stream]
         cache = self._said_cache
         if len(cache) > SAID_CACHE:
             cache.clear()
-        for other in self.db.placed_calls_between(t - self._span(), t):
+        for other in self.db.placed_calls_between(start, t):
             if (other["call_time"], other["id"]) >= own:
                 continue
             basis = tuple(other.values())
@@ -784,6 +793,7 @@ class MapWorker:
                     if key not in mine or seen[0] > mine[key][0]:
                         mine[key] = seen
                 theirs.clear()
+            self._log_upto["backlog"] = None
             self._heard["live"].clear()
             self._rebuilding = False
             self._revisit_until = None

@@ -35,6 +35,8 @@ OLDER_JOB = "map-older"
 # New calls never wait behind them, and are placed during a rest.
 BACKLOG_REST = 1.0
 BUSY_PAUSE_S = 0.5
+# How many calls' _said the map worker keeps (a few hours of calls; MapWorker._hear_log).
+SAID_CACHE = 5000
 # Put in the queue to wake the worker when calls to place again were added.
 _WAKE = -1
 # Each stream of calls further back in time hears what the next one heard (_record, _catch_up): the backlog hears
@@ -468,6 +470,9 @@ class MapWorker:
         # Units and channels a stream heard that a stream further back in time must hear when it gets that far,
         # oldest first: (time, call id, 0 for _claims or 1 for _released, key, entry).
         self._heard: dict[str, list] = {"live": [], "backlog": []}
+        # What each call of the call log did to units and channels (_said), by call id, with what it was worked
+        # out from: each backlog call looks back over the calls just before it, so most are seen many times.
+        self._said_cache: dict[int, tuple[tuple, list]] = {}
         self._rest_until = 0.0
         self.backlog_rest = BACKLOG_REST
         self.busy_pause_s = BUSY_PAUSE_S
@@ -704,14 +709,21 @@ class MapWorker:
         did to units and channels (process()), as placing in time order would have heard. Those were placed by
         an earlier run (before a restart), by another stream, or by this one (heard again, the same)."""
         t, own = call["call_time"], (call["call_time"], call["id"])
-        claims, released = self._states[stream]
+        states = self._states[stream]
+        cache = self._said_cache
+        if len(cache) > SAID_CACHE:
+            cache.clear()
         for other in self.db.placed_calls_between(t - self._span(), t):
             if (other["call_time"], other["id"]) >= own:
                 continue
-            for kind, key, entry in self._said(other):
-                seen = (claims, released)[kind].get(key)
+            basis = tuple(other.values())
+            known = cache.get(other["id"])
+            if known is None or known[0] != basis:
+                known = cache[other["id"]] = (basis, self._said(other))
+            for kind, key, entry in known[1]:
+                seen = states[kind].get(key)
                 if seen is None or entry[0] >= seen[0]:
-                    (claims, released)[kind][key] = entry
+                    states[kind][key] = entry
 
     @staticmethod
     def _said(call: dict) -> list[tuple[int, str, tuple]]:

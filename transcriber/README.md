@@ -61,9 +61,22 @@ Check Whisper on its own with any recording before wiring up SDRTrunk:
 Double-click **update-sdrtrunk-plus.bat** in the sdrtrunk code folder (on this PC
 `E:\SDR-Stuff\FreshSDRTrunk\BUILD\sdrtrunk`). Windows asks whether to let it make changes: click Yes, and the update
 carries on in a new admin window (admin rights are needed to pause the background start-up). It waits until SDRTrunk and the transcriber are closed (type C
-to have it close them), gets the latest code from GitHub, builds SDRTrunk and copies the new transcriber
+to have it close them), gets the code, builds SDRTrunk and copies the new transcriber
 files into `E:\SDR-Stuff\sdrtrunk-transcriber`. It never touches config.toml, vocabulary.txt, codes.csv,
 corrections.csv, places.csv, places-geo.json, address-ranges.json, paging_tones.csv or the data, ab-samples and blank-samples folders.
+The code is the git repository in the code folder, which is where changes are made and committed. Commits made
+on this PC are kept (it says how many are not on GitHub yet). New commits on GitHub are taken only when this PC
+has none of its own; when both have new commits it stops and changes nothing (the coordinator session merges
+them first). Without internet it says GitHub could not be reached and builds the code already on this PC. Files
+edited on this PC and not committed stop the update.
+It remembers which version it last built and installed, in `update-installed-commit.txt` next to the code folder
+(written only when the build and the copy both worked). If the code is still that version, it says Already up to
+date and asks whether to build again anyway. Otherwise it lists the changes since then and builds without asking,
+which also covers changes made on this PC that were never sent to GitHub. When there is no record yet (the first
+update after this was added), it says so and builds. Python packages are updated when `requirements.txt` or
+`requirements-gpu.txt` in the new code differ from the ones in the transcriber folder. If that package update
+fails, `update-packages-pending.txt` next to the code folder stays until it works, and the next update tries again
+(even when it finds the code up to date).
 If the build fails, the old SDRTrunk is put back and the build log is in `update-log.txt` next to the code
 folder. The previous SDRTrunk stays in `sdrtrunk-previous-image` until the next update. For a different
 transcriber folder, run `update-sdrtrunk-plus.bat -TranscriberDir "D:\my-transcriber"`.

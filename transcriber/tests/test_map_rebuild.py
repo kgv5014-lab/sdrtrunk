@@ -563,3 +563,230 @@ def test_the_backlog_scan_uses_its_own_index(tmp_path):
             "ORDER BY id"))
         assert "calls_unmapped" in plan, plan
     conn.close()
+
+
+# ---- T12: restarts while the map is placed again give the same map as placing the calls in time order
+
+
+def outcome(db, ids):
+    """Each call's map status, and the calls of each incident."""
+    return ({c: db.get_call(c)["map_status"] for c in ids},
+            sorted([c["id"] for c in i["calls"]] for i in db.incidents(hidden=True)))
+
+
+def in_time_order(tmp_path, gazetteer, db, ids):
+    """outcome() when the same calls (every call of the log, by id) are placed one by one in time order, in a
+    call log of their own."""
+    folder = tmp_path / "in-time-order"
+    folder.mkdir()
+    worker = make_worker(folder, gazetteer)
+    calls = [db.get_call(c) for c in ids]
+    for call in calls:
+        assert log_call(worker.db, call["transcript"], call["call_time"], call["talker_alias"],
+                        call["talkgroup_label"]) == call["id"]
+    for call in sorted(calls, key=lambda c: (c["call_time"], c["id"])):
+        worker.process(call["id"])
+    return outcome(worker.db, ids)
+
+
+def test_a_call_looked_at_again_after_a_restart_hears_the_calls_placed_before_it(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    crash = log_call(db, MVA, now - 600)
+    worker._load_backlog()
+    # New calls while the backlog waits: Engine 41 is sent to a fire, clears from it, then talks.
+    fire = log_call(db, "Engine 41 respond North 3rd and Northampton for a structure fire", now - 60)
+    available = log_call(db, "Engine 41 available", now - 30)
+    later = log_call(db, "Engine 41 on location", now)
+    for call_id in (fire, available, later):
+        worker._place(call_id)
+    assert worker._revisit == {later}
+    # The transcriber restarts before the backlog is done: the call waits in the call log.
+    assert worker.stop()
+    assert statuses(db, later) == [None]
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._backlog) == [crash, later]
+    run_backlog(worker)
+    ids = [crash, fire, available, later]
+    # The unit had cleared from the fire (a call placed before the restart), so its next call joins nothing.
+    assert statuses(worker.db, later) == ["none"]
+    assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)
+
+
+def test_a_restart_in_the_middle_of_the_backlog_keeps_what_the_placed_calls_said(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    t = int(time.time()) - 2 * DAY
+    crash = log_call(db, MVA, t)
+    available = log_call(db, "Engine 41 available", t + 300)
+    later = log_call(db, "Engine 41 on location", t + 600)
+    worker._load_backlog()
+    generation = worker._generation
+    for _ in range(2):
+        worker._place(worker._backlog.popleft(), "backlog", generation)
+    assert worker.stop()
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._backlog) == [later]
+    run_backlog(worker)
+    ids = [crash, available, later]
+    assert statuses(worker.db, *ids) == ["placed", "follow-up", "none"]
+    assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)
+
+
+def test_a_restart_in_the_middle_of_the_older_calls_keeps_what_the_placed_calls_said(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    t = int(time.time()) - 45 * DAY         # never placed, from before the window
+    crash = log_call(db, MVA, t)
+    available = log_call(db, "Engine 41 available", t + 300)
+    later = log_call(db, "Engine 41 on location", t + 600)
+    worker._load_backlog()
+    assert list(worker._backlog) == [] and list(worker._older) == [crash, available, later]
+    generation = worker._generation
+    for _ in range(2):
+        worker._place(worker._older.popleft(), "older", generation)
+    assert worker.stop()
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._older) == [later]
+    run_backlog(worker)
+    ids = [crash, available, later]
+    assert statuses(worker.db, *ids) == ["placed", "follow-up", "none"]
+    assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)
+
+
+def test_a_long_backlog_hears_the_call_log_once_and_matches_time_order(tmp_path, gaz):
+    # Several units and channels over a few hours, with a restart after every few calls: each run hears the
+    # call log only from where it last heard it (_hear_log), and the map is the same as in time order.
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    t = int(time.time()) - 3 * DAY
+    script = [(0, MVA), (240, "Engine 41 on location, two cars"), (600, "Engine 41 available"),
+              (900, "Engine 41 on location"), (1500, FIRE), (1800, "Engine 41 on location, smoke showing"),
+              (2400, "Medic 7 respond Route 22 at Freemansburg Ave"), (2700, "Medic 7 on location"),
+              (4000, "Engine 41 available"), (4300, "Engine 41 on location"), (6000, "Medic 7 available"),
+              (6200, "Medic 7 on location")]
+    ids = [log_call(db, text, t + offset) for offset, text in script]
+    runs = []
+    while True:
+        worker = make_worker(tmp_path, gaz)
+        worker._load_backlog()
+        if not worker._backlog:
+            break
+        heard, between = [], worker.db.placed_calls_between
+        worker.db.placed_calls_between = lambda a, b, heard=heard, between=between: (
+            heard.append((a, b)) or between(a, b))
+        generation = worker._generation
+        for _ in range(min(3, len(worker._backlog))):
+            worker._place(worker._backlog.popleft(), "backlog", generation)
+        assert worker.stop()
+        runs.append(heard)
+    assert len(runs) == 4
+    for heard in runs:
+        # The first call of a run looks back over the whole join span; each next one only from the call before.
+        assert heard[0][1] - heard[0][0] == worker._span()
+        assert all(a == b_before for (_, b_before), (a, _) in zip(heard, heard[1:]))
+    assert outcome(db, ids) == in_time_order(tmp_path, gaz, db, ids)
+
+
+def place_at_the_line(db, worker, cut):
+    """Engine 41 sent to a crash just after the window line, available, then on location again: placed, in time
+    order, by an earlier run."""
+    ids = [log_call(db, MVA, cut + 600), log_call(db, "Engine 41 available", cut + 900),
+           log_call(db, "Engine 41 on location", cut + 1200)]
+    for call_id in ids:
+        worker.process(call_id)
+    assert statuses(db, *ids) == ["placed", "follow-up", "none"]
+    return ids
+
+
+def test_the_window_line_check_leaves_calls_an_earlier_run_placed(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    cut = int(time.time()) - 30 * DAY
+    ids = place_at_the_line(db, worker, cut)
+    # One old call never placed (its transcript fixed by hand just before a restart, say).
+    old = log_call(db, "Engine 7 available", cut - 50 * DAY)
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._backlog) == [] and list(worker._older) == [old]
+    assert worker._edge is None         # nothing that old changes what the calls at the line join
+    run_backlog(worker)
+    ids.append(old)
+    assert statuses(worker.db, ids[2]) == ["none"]
+    assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)
+
+
+def test_a_restart_with_older_calls_left_leaves_calls_an_earlier_run_placed(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    cut = int(time.time()) - 30 * DAY
+    ids = place_at_the_line(db, worker, cut)
+    old = log_call(db, "Engine 7 available", cut - 300)     # never placed, just before the line
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._backlog) == [] and list(worker._older) == [old] and worker._edge is not None
+    assert worker.stop()
+    # This run placed nothing at the line, so nothing there is to be looked at again.
+    assert statuses(db, ids[2]) == ["none"]
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._backlog) == [] and list(worker._older) == [old]
+    run_backlog(worker)
+    ids.append(old)
+    assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)
+
+
+def test_calls_waiting_to_be_looked_at_again_survive_a_stop_that_gives_up_waiting(tmp_path, gaz, caplog):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    now = int(time.time())
+    crash = log_call(db, MVA, now - 600)
+    on_scene = log_call(db, "Engine 41 on location, two cars, one rollover", now - 300)
+    worker._load_backlog()
+    update = log_call(db, "Engine 41 to County, we have one patient, no entrapment", now - 60)
+    worker._place(update)
+    assert worker._revisit == {update}
+
+    # A new call is in hand (a slow online lookup, say) when the transcriber stops, and outlasts the wait.
+    slow = log_call(db, "Medic 7 on location", now)
+    place, started, release = worker.process, threading.Event(), threading.Event()
+
+    def process(call_id):
+        if call_id == slow:
+            started.set()
+            assert release.wait(10)
+        place(call_id)
+
+    worker.process = process
+    worker._rest_until = time.monotonic() + 60          # the backlog waits out its rest
+    worker.start()
+    worker.submit(slow)
+    assert started.wait(5)
+    try:
+        assert worker.stop(timeout=0.2) is False
+    finally:
+        release.set()
+    worker._thread.join(5)
+    assert not worker._thread.is_alive()
+    # Left for the next start by the worker once the call in hand was done, before the call log is closed.
+    assert statuses(db, update) == [None]
+    db.close()
+    assert [r for r in caplog.records if r.levelno >= 40] == []
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._backlog) == [crash, on_scene, update]
+    run_backlog(worker)
+    ids = [crash, on_scene, update, slow]
+    assert statuses(worker.db, update) == ["follow-up"]
+    assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)

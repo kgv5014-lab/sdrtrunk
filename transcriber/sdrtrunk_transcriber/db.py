@@ -795,6 +795,20 @@ class Database:
                 params).fetchall()
         return [dict(row) for row in rows]
 
+    def placed_calls_between(self, start: int, end: int) -> list[dict]:
+        """Transcribed calls heard in [start, end] that the map already looked at (aviation calls aside), oldest
+        first, with the incident each is on and how it joined (MapWorker._hear_log)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT c.id, c.call_time, c.transcript, c.talker_alias, c.speaker, c.speaker_kind, c.speaker_how, "
+                "c.talkgroup_label, (SELECT p.incident_id FROM call_places p WHERE p.call_id = c.id "
+                "AND p.incident_id IS NOT NULL ORDER BY p.id LIMIT 1) AS incident_id, "
+                "(SELECT p.kind FROM call_places p WHERE p.call_id = c.id ORDER BY p.id LIMIT 1) AS joined_by "
+                "FROM calls c INDEXED BY calls_time WHERE c.call_time >= ? AND c.call_time <= ? "
+                "AND c.status = 'done' AND c.map_status IS NOT NULL AND c.map_status != 'aviation' "
+                "ORDER BY c.call_time, c.id", (start, end)).fetchall()
+        return [dict(row) for row in rows]
+
     def forget_call_places(self, call_id: int):
         """Drops what the map noted for a call, before it is placed again by hand."""
         with self._lock:

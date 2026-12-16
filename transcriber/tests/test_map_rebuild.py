@@ -638,6 +638,63 @@ def test_a_restart_in_the_middle_of_the_backlog_keeps_what_the_placed_calls_said
     assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)
 
 
+def test_a_restart_in_the_middle_of_the_older_calls_keeps_what_the_placed_calls_said(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    t = int(time.time()) - 45 * DAY         # never placed, from before the window
+    crash = log_call(db, MVA, t)
+    available = log_call(db, "Engine 41 available", t + 300)
+    later = log_call(db, "Engine 41 on location", t + 600)
+    worker._load_backlog()
+    assert list(worker._backlog) == [] and list(worker._older) == [crash, available, later]
+    generation = worker._generation
+    for _ in range(2):
+        worker._place(worker._older.popleft(), "older", generation)
+    assert worker.stop()
+
+    worker = make_worker(tmp_path, gaz)
+    worker._load_backlog()
+    assert list(worker._older) == [later]
+    run_backlog(worker)
+    ids = [crash, available, later]
+    assert statuses(worker.db, *ids) == ["placed", "follow-up", "none"]
+    assert outcome(worker.db, ids) == in_time_order(tmp_path, gaz, worker.db, ids)
+
+
+def test_a_long_backlog_hears_the_call_log_once_and_matches_time_order(tmp_path, gaz):
+    # Several units and channels over a few hours, with a restart after every few calls: each run hears the
+    # call log only from where it last heard it (_hear_log), and the map is the same as in time order.
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    t = int(time.time()) - 3 * DAY
+    script = [(0, MVA), (240, "Engine 41 on location, two cars"), (600, "Engine 41 available"),
+              (900, "Engine 41 on location"), (1500, FIRE), (1800, "Engine 41 on location, smoke showing"),
+              (2400, "Medic 7 respond Route 22 at Freemansburg Ave"), (2700, "Medic 7 on location"),
+              (4000, "Engine 41 available"), (4300, "Engine 41 on location"), (6000, "Medic 7 available"),
+              (6200, "Medic 7 on location")]
+    ids = [log_call(db, text, t + offset) for offset, text in script]
+    runs = []
+    while True:
+        worker = make_worker(tmp_path, gaz)
+        worker._load_backlog()
+        if not worker._backlog:
+            break
+        heard, between = [], worker.db.placed_calls_between
+        worker.db.placed_calls_between = lambda a, b, heard=heard, between=between: (
+            heard.append((a, b)) or between(a, b))
+        generation = worker._generation
+        for _ in range(min(3, len(worker._backlog))):
+            worker._place(worker._backlog.popleft(), "backlog", generation)
+        assert worker.stop()
+        runs.append(heard)
+    assert len(runs) == 4
+    for heard in runs:
+        # The first call of a run looks back over the whole join span; each next one only from the call before.
+        assert heard[0][1] - heard[0][0] == worker._span()
+        assert all(a == b_before for (_, b_before), (a, _) in zip(heard, heard[1:]))
+    assert outcome(db, ids) == in_time_order(tmp_path, gaz, db, ids)
+
+
 def place_at_the_line(db, worker, cut):
     """Engine 41 sent to a crash just after the window line, available, then on location again: placed, in time
     order, by an earlier run."""

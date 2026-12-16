@@ -42,8 +42,12 @@ def test_checker_hides_whisper_until_typed_and_scores_it(tmp_path):
         client.post(f"/api/checker/{calls[1]['id']}", json={"skip": True})
         calls = client.get("/api/checker").json()
         assert all(c["done"] for c in calls) and calls[0]["whisper"]
-        # Typing in the checker leaves the call log alone, and checker audio is never cleaned up.
-        assert client.get("/api/calls").json()[-1]["transcript"] == "Engine 2311 to never mind street"
+        # Typing in the checker leaves the call log alone, and checker audio is never cleaned up. The
+        # typed call is looked up by its id: the checker picks at random, so a fixed spot in the log
+        # (newest or oldest) is often a call nobody typed into.
+        logged = {c["id"]: c["transcript"] for c in client.get("/api/calls").json()}
+        assert logged[calls[0]["id"]] == "Engine 2311 to never mind street"
+        assert set(logged.values()) == {"Engine 2311 to never mind street"}
         assert {c["id"] for c in client.app.state.db.audio_to_delete()}.isdisjoint(c["id"] for c in calls)
         assert client.post("/api/checker/99999", json={"skip": True}).status_code == 404
         assert client.get("/checker").status_code == 200

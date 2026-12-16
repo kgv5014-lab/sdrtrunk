@@ -37,7 +37,8 @@ the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are
 ## Merged, not yet deployed
 
 Note for the next update: with T13 the updater has no record yet of what is installed, so it says so and builds
-without asking. It will also download the 9 new Java libraries (S1).
+without asking. The 9 new Java libraries are already downloaded (S1), so the build needs nothing new from the internet
+beyond what Gradle checks.
 
 
 - T1 (2026-12-14): watchdog checks SDRTrunk without PowerShell; reaches the live transcriber with the next
@@ -62,4 +63,5 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
   780 passed, 0 failed, 96 s. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
-- **Java:** S1 running (2026-12-16, user said Yes to downloading the 9 libraries added upstream in 384184df).
+- **Java** (S1, master's Java at b7e81957, 2026-12-16, SDRTrunk and the transcriber stopped): `gradlew.bat test
+  --no-daemon --max-workers=3`: 1845 tests in 351 classes, 0 failed, 20 skipped, 21.5 minutes including compiling.

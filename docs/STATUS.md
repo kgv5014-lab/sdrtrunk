@@ -36,12 +36,17 @@ the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are
 
 ## Merged, not yet deployed
 
+Note for the next update: `update-sdrtrunk-plus.bat` says 'Already up to date' because these are local commits, not
+GitHub's; type Y at 'Rebuild and reinstall anyway?' (T13 fixes this). It will also download the 9 new Java libraries.
+
+
 - T1 (2026-12-14): watchdog checks SDRTrunk without PowerShell; reaches the live transcriber with the next
   `update-sdrtrunk-plus.bat`.
 - T11 (2026-12-15): map rebuilds cheap and rare. The first start after the update builds a new index (about 1-2 s) and places the last 30 days first, then the ~360,000 older calls left by the test bug slowly in the background.
 - T9 (2026-12-15): a second transcriber copy refuses to start; reaches the live transcriber with the next update.
 - T10 (2026-12-15): test network guard (tests only; nothing to deploy).
 - T8 (2026-12-15): clean transcriber shutdown; reaches the live transcriber with the next update.
+- S2 (2026-12-16): test fix only (nothing to deploy).
 - T3 (2026-12-14): `tools/drop-report` (runs from the repository; nothing to deploy).
 
 ## Fixed 2026-12-15 (T10)
@@ -51,7 +56,7 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master after T11, 2026-12-15): 773 tests, 772 passed, 1 failed
-  (`test_checker.py::test_checker_hides_whisper_until_typed_and_scores_it`, task S2; fails on GitHub's master too),
-  about 2 minutes.
-- **Java:** not yet measured (task S1).
+- **Transcriber** (master + S2 + T12 at 0dc3a110, 2026-12-16): 786 tests, 786 passed, 0 failed, about 5 minutes on a
+  quiet PC (40-50 minutes when the PC is out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s)
+  can fail when the PC is starved; re-run them alone before calling them real.
+- **Java:** not yet measured (task S1: blocked, `--offline` build lacks 9 libraries added upstream in 384184df; needs the user's Yes to download).

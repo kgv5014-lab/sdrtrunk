@@ -74,7 +74,9 @@ It remembers which version it last built and installed, in `update-installed-com
 date and asks whether to build again anyway. Otherwise it lists the changes since then and builds without asking,
 which also covers changes made on this PC that were never sent to GitHub. When there is no record yet (the first
 update after this was added), it says so and builds. Python packages are updated when `requirements.txt` or
-`requirements-gpu.txt` in the new code differ from the ones in the transcriber folder.
+`requirements-gpu.txt` in the new code differ from the ones in the transcriber folder. If that package update
+fails, `update-packages-pending.txt` next to the code folder stays until it works, and the next update tries again
+(even when it finds the code up to date).
 If the build fails, the old SDRTrunk is put back and the build log is in `update-log.txt` next to the code
 folder. The previous SDRTrunk stays in `sdrtrunk-previous-image` until the next update. For a different
 transcriber folder, run `update-sdrtrunk-plus.bat -TranscriberDir "D:\my-transcriber"`.

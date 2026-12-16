@@ -3,15 +3,18 @@
 # 1. Waits until SDRTrunk and the transcriber are closed (or closes them when asked).
 # 2. Uses the code in this folder's git repository, which is where changes are made and committed. When GitHub
 #    has commits this PC lacks, it takes them first (fast-forward only); commits made on this PC are kept, and
-#    without internet it builds what is here. Uncommitted edits stop the update. Then it compares the code with
-#    the version installed last (kept in update-installed-commit.txt next to this folder). If they are the same
-#    it asks before building again; otherwise it builds.
+#    without internet it builds what is here. It stops when GitHub and this PC both have new commits, or when
+#    files are edited and not committed. Then it compares the code with the version installed last (kept in
+#    update-installed-commit.txt next to this folder). If they are the same it asks before building again;
+#    otherwise it lists the changes since then and builds. The fetch, switch and fast-forward are in Sync-Branch
+#    (tools\update\update-decision.ps1).
 # 3. Builds SDRTrunk (gradlew runtimeZipCurrent). The old program is kept in sdrtrunk-previous-image
 #    next to this folder and put back if the build fails.
 # 4. Copies the new transcriber files into the transcriber folder. Settings and data are never copied
 #    over: config.toml, vocabulary.txt, codes.csv, corrections.csv, places files, paging_tones.csv and the
 #    data, ab-samples, blank-samples and .venv folders. Python packages are updated only when the
-#    requirements files differ from the ones in the transcriber folder.
+#    requirements files differ from the ones in the transcriber folder, or when the last package update
+#    failed (update-packages-pending.txt next to this folder is there until pip works).
 #
 # Gradle's output goes to update-log.txt next to this folder. While it builds, a line shows the time so far,
 # a bar based on how long the last build took (kept in update-build-time.txt) and what Gradle is doing.
@@ -53,6 +56,8 @@ $log = Join-Path $parent 'update-log.txt'
 $buildTimeFile = Join-Path $parent 'update-build-time.txt'
 # The commit that was last built and installed. Written only after a build and transcriber copy worked.
 $installedFile = Join-Path $parent 'update-installed-commit.txt'
+# There while a Python package update has not worked yet, so the next update runs pip again.
+$packagesFile = Join-Path $parent 'update-packages-pending.txt'
 # Background mode (boot-on.bat): while this file is there the watchdog restarts nothing, and the boot
 # task doesn't count the programs being closed as a failure.
 $bootTaskName = 'SDRTrunk Plus (boot)'
@@ -137,7 +142,8 @@ function Get-RunningPrograms {
     }
 }
 
-# Get-InstalledCommit, Save-InstalledCommit, Get-UpdatePlan, Test-RequirementsChanged and Get-DoneText.
+# Get-InstalledCommit, Save-InstalledCommit, Get-UpdatePlan, Sync-Branch, Test-PackageUpdateNeeded,
+# Set-PackagesPending, Invoke-PackageUpdate and Get-DoneText.
 $decisionScript = Join-Path $repo 'tools\update\update-decision.ps1'
 if (-not (Test-Path $decisionScript)) { Stop-Update "Missing $decisionScript. Nothing was changed." }
 . $decisionScript
@@ -178,30 +184,20 @@ if ($changed) {
     $changed | ForEach-Object { Note "  $_" }
     Stop-Update 'The update stopped so it does not overwrite them. Nothing was changed.'
 }
-if ((git rev-parse --abbrev-ref HEAD).Trim() -ne $Branch) {
-    git checkout $Branch
-    if ($LASTEXITCODE -ne 0) { Stop-Update "Could not switch to the $Branch branch. Nothing was changed." }
-}
-git fetch origin $Branch
-if ($LASTEXITCODE -ne 0) {
-    Note 'Could not reach GitHub, so this builds the code already on this PC.'
-} else {
-    $behind = [int](git rev-list --count "HEAD..origin/$Branch")
-    $ahead = [int](git rev-list --count "origin/$Branch..HEAD")
-    if ($ahead -gt 0) { Note "This PC has $ahead commit(s) not on GitHub yet; they are kept." }
-    if ($behind -gt 0 -and $ahead -eq 0) {
-        git merge --ff-only "origin/$Branch"
-        if ($LASTEXITCODE -ne 0) { Stop-Update "Could not take the new commits from GitHub. Nothing was changed." }
-    } elseif ($behind -gt 0) {
-        Stop-Update "GitHub and this PC both have new commits on $Branch. Ask the coordinator session to merge them first. Nothing was changed."
-    }
-}
+$sync = Sync-Branch -Repo $repo -Branch $Branch
+$sync.Notes | ForEach-Object { Note $_ }
+if ($sync.Error) { Stop-Update $sync.Error }
 $new = (git rev-parse HEAD).Trim()
 $installed = Get-InstalledCommit $installedFile
 $plan = Get-UpdatePlan -Repo $repo -Installed $installed -Head $new
 
 if ($plan.State -eq 'UpToDate') {
     Note "Already up to date: $($new.Substring(0, 7)) is the version installed last."
+    if (Test-Path $packagesFile) {
+        Note 'The Python packages did not finish updating last time. Trying again.'
+        if (Invoke-PackageUpdate -TranscriberDir $TranscriberDir -PendingFile $packagesFile) { Note 'Packages updated.' }
+        else { Write-Host '   Package update failed again. Run install.bat in the transcriber folder.' -ForegroundColor Yellow }
+    }
     $answer = Read-Host '   Rebuild and reinstall anyway? Type Y for yes, Enter to stop'
     if ($answer -notmatch '^[yY]') {
         Write-Host ''
@@ -258,8 +254,14 @@ if ($oldImageName -and $oldImageName -ne $newImage.Name) {
 Step 'Installing the new transcriber files'
 $source = Join-Path $repo 'transcriber'
 $excludeDirs = $keepDirs | ForEach-Object { Join-Path $source $_ }
-# Checked before the copy, which overwrites the requirements files in the transcriber folder.
-$packagesChanged = Test-RequirementsChanged -Source $source -Target $TranscriberDir
+# Checked before the copy, which overwrites the requirements files in the transcriber folder. The marker
+# is written before the copy too, so a failed pip or a window closed half way is retried next time.
+$packagesRetry = Test-Path $packagesFile
+$packagesChanged = Test-PackageUpdateNeeded -Source $source -Target $TranscriberDir -PendingFile $packagesFile
+if ($packagesChanged) {
+    try { Set-PackagesPending $packagesFile }
+    catch { Write-Host "   Could not write $packagesFile. ($($_.Exception.Message))" -ForegroundColor Yellow }
+}
 robocopy $source $TranscriberDir /E /XF $keepFiles /XD $excludeDirs /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { Stop-Update "Copying the transcriber files failed (robocopy code $LASTEXITCODE). SDRTrunk itself is updated." }
 Note 'Copied. Your settings, codes, vocabulary, places and call history were left alone.'
@@ -267,12 +269,11 @@ try { Save-InstalledCommit -Path $installedFile -Commit $new }
 catch { Write-Host "   Could not write $installedFile, so the next update builds again. ($($_.Exception.Message))" -ForegroundColor Yellow }
 
 if ($packagesChanged) {
-    Note 'The Python package list changed, updating packages'
-    Push-Location $TranscriberDir
-    & .\.venv\Scripts\python.exe -m pip install --disable-pip-version-check -q -r requirements.txt -r requirements-gpu.txt
-    $pipFailed = $LASTEXITCODE -ne 0
-    Pop-Location
-    if ($pipFailed) { Write-Host '   Package update failed. Run install.bat in the transcriber folder.' -ForegroundColor Yellow }
+    if ($packagesRetry) { Note 'The Python packages did not finish updating last time. Trying again.' }
+    else { Note 'The Python package list changed, updating packages' }
+    if (-not (Invoke-PackageUpdate -TranscriberDir $TranscriberDir -PendingFile $packagesFile)) {
+        Write-Host '   Package update failed. The next update tries again, or run install.bat in the transcriber folder.' -ForegroundColor Yellow
+    }
 }
 Pop-Location
 

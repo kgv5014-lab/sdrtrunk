@@ -32,7 +32,8 @@ def test_checker_hides_whisper_until_typed_and_scores_it(tmp_path):
         for _ in range(3):
             post(client, sdrtrunk_body(recent, make_mp3(4.0)))
         post(client, sdrtrunk_body(too_old, make_mp3(4.0)))
-        assert client.app.state.worker.wait_idle()
+        # Four full calls through the worker; on a PC busy with the radio each can take 10-40 s.
+        assert client.app.state.worker.wait_idle(timeout=180)
         assert client.post("/api/checker/pick", json={"count": 2}).json() == {"added": 2}
         calls = client.get("/api/checker").json()
         assert len(calls) == 2 and all(c["whisper"] is None and not c["done"] for c in calls)

@@ -1,5 +1,7 @@
 """The Whisper checker page and the whisper_check report."""
 
+import time
+
 from fastapi.testclient import TestClient
 
 from sdrtrunk_transcriber.config import Config
@@ -20,9 +22,16 @@ def test_checker_hides_whisper_until_typed_and_scores_it(tmp_path):
     config = Config()
     config.base_dir = tmp_path
     backend = FixedBackend("Engine 2311 to never mind street")
+    # The checker only picks calls from the last two weeks (README "Whisper check"), so the call times
+    # are set relative to now; a fixed date in CALL would fall out of that window as the calendar moves on.
+    now = int(time.time())
+    recent_time = now - 3600
+    recent = dict(CALL, dateTime=str(recent_time))
+    too_old = dict(CALL, dateTime=str(now - 15 * 86400))
     with TestClient(create_app(config, backend_factory=lambda _c: backend)) as client:
         for _ in range(3):
-            post(client, sdrtrunk_body(CALL, make_mp3(4.0)))
+            post(client, sdrtrunk_body(recent, make_mp3(4.0)))
+        post(client, sdrtrunk_body(too_old, make_mp3(4.0)))
         assert client.app.state.worker.wait_idle()
         assert client.post("/api/checker/pick", json={"count": 2}).json() == {"added": 2}
         calls = client.get("/api/checker").json()
@@ -37,8 +46,10 @@ def test_checker_hides_whisper_until_typed_and_scores_it(tmp_path):
         assert {c["id"] for c in client.app.state.db.audio_to_delete()}.isdisjoint(c["id"] for c in calls)
         assert client.post("/api/checker/99999", json={"skip": True}).status_code == 404
         assert client.get("/checker").status_code == 200
-        # Only the third call is left to pick.
+        # Only the third recent call is left to pick; the one older than two weeks never is.
         assert client.post("/api/checker/pick", json={}).json() == {"added": 1}
+        assert client.post("/api/checker/pick", json={}).json() == {"added": 0}
+        assert all(c["call_time"] == recent_time for c in client.get("/api/checker").json())
 
     rows, models = check(config, [("fake", lambda: backend)])
     assert len(rows) == 1

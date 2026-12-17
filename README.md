@@ -44,6 +44,12 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
 * [Download](https://github.com/DSheirer/sdrtrunk/releases)
 * [Support](https://github.com/DSheirer/sdrtrunk/wiki/Support)
 * SDRTrunk Plus: [Sample-drop report](tools/drop-report/README.md): when, how often and on which tuners SDRTrunk loses radio samples, shown next to the PC's CPU and memory load
+* SDRTrunk Plus: version name. SDRTrunk Plus calls itself `1.1.0-plus` (the upstream release it is built on, plus
+  `-plus`), so SDRTrunk is in `build\image\sdr-trunk-windows-x86_64-v1.1.0-plus`. The name is fixed in
+  `gradle.properties` (`projectVersion`) because this copy has no upstream version tags (the version was `unknown`),
+  and a name taken from those tags would change, and rename the folder, with every commit. The watchdog,
+  edit-mode.bat and the updater find the folder by themselves when the name changes. When a new upstream release
+  (for example `v1.2.0`) is merged in, change `projectVersion` to match (`1.2.0-plus`).
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

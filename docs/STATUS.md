@@ -34,23 +34,23 @@ points: the watchdog's PowerShell check costs about 14% of a core around the clo
 dongles at once on busy days (cause to be measured: paging, CPU contention); Whisper is already set up right for
 the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are on the board.
 
+## Deployed 2026-12-16 20:33 (master 7a9857da)
+
+The user ran `update-sdrtrunk-plus.bat` with everything stopped; `update-installed-commit.txt` now records
+7a9857da, and no package update is pending. Live since then: T1 (watchdog without PowerShell), T8 (clean
+shutdown), T9 (single transcriber copy), T11 (cheap, rare map rebuilds), T12 round 1 (rebuild edge cases after a
+restart), T13 (updater remembers what it installed), and the test-only T3, T10, S2. Checked at 20:38 from the logs: the
+watchdog started Ollama, the transcriber and SDRTrunk; calls are recorded and transcribed; the web page answers;
+the map is re-placing 1,524 recent calls (about 25 minutes). One harmless asyncio `ConnectionResetError` (a web
+client hung up).
+
+SDRTrunk's folder is now `build\image\sdr-trunk-windows-x86_64-vunknown`: upstream's `build.gradle` takes the
+version from a `v*` git tag and this checkout has none, so the version is `unknown`. The watchdog found the new
+folder by itself. Follow-up T15.
+
 ## Merged, not yet deployed
 
-Note for the next update: with T13 the updater has no record yet of what is installed, so it says so and builds
-without asking. The 9 new Java libraries are already downloaded (S1), so the build needs nothing new from the internet
-beyond what Gradle checks.
-
-
-- T1 (2026-12-14): watchdog checks SDRTrunk without PowerShell; reaches the live transcriber with the next
-  `update-sdrtrunk-plus.bat`.
-- T11 (2026-12-15): map rebuilds cheap and rare. The first start after the update builds a new index (about 1-2 s) and places the last 30 days first, then the ~360,000 older calls left by the test bug slowly in the background.
-- T9 (2026-12-15): a second transcriber copy refuses to start; reaches the live transcriber with the next update.
-- T10 (2026-12-15): test network guard (tests only; nothing to deploy).
-- T8 (2026-12-15): clean transcriber shutdown; reaches the live transcriber with the next update.
-- T12 (2026-12-16): map rebuild edge cases after a restart (round 1); reaches the live transcriber with the next update.
-- T13 (2026-12-16): the updater remembers what it last installed (takes effect with the next update itself).
-- S2 (2026-12-16): test fix only (nothing to deploy).
-- T3 (2026-12-14): `tools/drop-report` (runs from the repository; nothing to deploy).
+Nothing.
 
 ## Fixed 2026-12-15 (T10)
 

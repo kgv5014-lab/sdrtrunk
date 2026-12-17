@@ -143,7 +143,7 @@ def log_to_file():
     happened is still there when it ran with no window. Kept to a few MB."""
     try:
         path = Path(__file__).resolve().parent.parent / LOG_FILE
-        handler = logging.handlers.RotatingFileHandler(path, maxBytes=2_000_000, backupCount=2, encoding="utf-8")
+        handler = logging.handlers.RotatingFileHandler(path, maxBytes=2_600_000, backupCount=2, encoding="utf-8")
     except OSError as e:
         logging.warning("Can't write %s (%s); the log is only in this window", LOG_FILE, e)
         return
@@ -155,16 +155,19 @@ def test_file(config, path: Path) -> int:
     from . import audio
     from .backends import create_backend
     from .codes import CodeBook
+    from .hints import share_out
     from .places import PlaceBook
-    from .worker import build_prompt, load_vocabulary
+    from .worker import PROMPT_LIMIT, load_vocabulary
 
     placebook = PlaceBook(config.places_path, config.places.prompt_chars, config.places.areas)
     codebook = CodeBook(config.codes_path, config.codes.time_window_minutes, placebook.street_at)
     backend = create_backend(config)
     samples = audio.decode(path)
     started = time.perf_counter()
-    result = backend.transcribe(samples, build_prompt(placebook.prompt_terms(), codebook.prompt_terms(),
-                                                      load_vocabulary(config.vocabulary_path)))
+    # The hint list shared out as the service does (worker.prompt_terms), with no talkgroup or call.
+    terms = share_out(placebook.prompt_terms(), codebook.prompt_terms(),
+                      vocabulary=load_vocabulary(config.vocabulary_path), limit=PROMPT_LIMIT).terms
+    result = backend.transcribe(samples, ", ".join(terms))
     elapsed = time.perf_counter() - started
     text = codebook.normalize(placebook.normalize(result.text))
     print(f"{path.name}: {audio.duration_seconds(samples):.1f}s of audio in {elapsed:.2f}s "

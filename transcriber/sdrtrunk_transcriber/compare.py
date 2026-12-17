@@ -27,9 +27,9 @@ from .codes import CodeBook
 from .config import Config, load_config
 from .corrections import CorrectionBook, _tokens, _words_only
 from .junk import remove_junk
-from .hints import LearnedHints
+from .hints import LearnedHints, share_out
 from .places import PlaceBook
-from .worker import load_vocabulary, prompt_terms
+from .worker import PROMPT_LIMIT, load_vocabulary
 
 log = logging.getLogger(__name__)
 
@@ -78,12 +78,11 @@ class Runner:
 
     def run(self, call: dict, samples, after: bool, learned: bool = False) -> tuple[str, float | None]:
         context = (call["talkgroup_label"], call["talkgroup_group"])
-        lists = [self.placebook.prompt_terms(*context), self.codebook.prompt_terms()]
-        if after:
-            lists.append(self.corrections.prompt_terms())
-        if learned:
-            lists.append(self.hints.terms(call["talkgroup"], call["call_time"]))
-        terms = prompt_terms(*lists, self.vocabulary)
+        # The same hint list, shared out the same way, as the service sends (worker.prompt_terms).
+        terms = share_out(self.placebook.prompt_terms(*context), self.codebook.prompt_terms(),
+                          self.corrections.prompt_terms() if after else [],
+                          self.hints.terms(call["talkgroup"], call["call_time"]) if learned else [],
+                          self.vocabulary, limit=PROMPT_LIMIT).terms
         if after and self.config.audio.clean:
             samples, _tones = audio.clean(samples, self.config.audio.remove_tones,
                                           self.config.audio.reduce_hiss,

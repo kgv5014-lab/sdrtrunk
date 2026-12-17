@@ -50,7 +50,8 @@ folder by itself. Follow-up T15.
 
 ## Merged, not yet deployed
 
-Nothing.
+- T15 (2026-12-16): SDRTrunk's version is `1.1.0-plus` instead of `unknown`; the next update renames its folder to
+  `sdr-trunk-windows-x86_64-v1.1.0-plus` (the watchdog, the tray and edit-mode.bat follow it).
 
 ## Fixed 2026-12-15 (T10)
 

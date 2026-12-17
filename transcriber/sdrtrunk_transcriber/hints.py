@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import HintsConfig
-from .incidents import units_in
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +72,8 @@ def place_names(label: str | None) -> list[str]:
 
 def unit_names(text: str | None) -> list[str]:
     """Unit call signs in a transcript, as hints: "medic 2081" -> "Medic 2081"."""
+    # Imported here: incidents.py imports worker.py, which uses share_out from this module.
+    from .incidents import units_in
     found = []
     for unit in sorted(units_in(text)):
         word, _, number = unit.partition(" ")

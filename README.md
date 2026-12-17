@@ -52,6 +52,19 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   (for example `v1.2.0`) is merged in, change `projectVersion` to match (`1.2.0-plus`).
   Upstream's "Creating a Release" steps below do not apply to SDRTrunk Plus: the fixed name wins over a tag, so
   a tagged release build would stop at its version check.
+* SDRTrunk Plus: faster channelizer. The channelizer (the step that splits each tuner's signal into channels) now
+  does its main sum with the CPU's wide vector instructions (the Java Vector API) instead of the plain Java loop, on
+  any CPU with 256-bit vectors (AVX2) or wider. It gives exactly the same output, bit for bit, and takes roughly half
+  the CPU time for that step (first rough measurement), so each tuner uses less CPU and there is more room before
+  samples are dropped. Nothing to set up, no calibration, and startup is unchanged. SDRTrunk's log
+  (`sdrtrunk_app.log`) says which one each tuner uses, in a line starting `Polyphase channelizer filter:`.
+  To go back to the old Java loop without rebuilding: add a Windows environment variable for your account (Start,
+  type "environment variables", "Edit environment variables for your account", New) named `SDR_TRUNK_OPTS` with the
+  value `-Dsdrtrunk.channelizer.filter=java`, then restart the PC so that the watchdog and SDRTrunk start with it.
+  Delete the variable (and restart) to use the vector version again. Turning off "Enable SIMD vector operations" on
+  the Performance settings page also goes back to the Java loop (after SDRTrunk restarts), along with every other
+  vector operation.
+  The benchmark: `.\gradlew.bat channelizerFilterBenchmark` (report in `build\channelizer-filter-benchmark.txt`).
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

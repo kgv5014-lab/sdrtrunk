@@ -133,13 +133,11 @@ apply without a restart, and labels update on calls already in the log.
 | `code` | `10-23`, `Signal 33`, `20`, `81-89`, `ALS` (call types and acronyms match as written, capitals included) |
 | `meaning` | Shown as a label under the transcript |
 | `applies_to` | `all`, `police`, `fire`, `ems`, `fire-ems`. When a code means different things to different agencies, the talkgroup name picks the row |
-| `prompt` | `yes` adds the code to Whisper's hint list. Keep this to the 10 or so codes you hear most |
+| `prompt` | `yes` adds the code to Whisper's hint list. Keep this to the 20 or so codes you hear most |
 
 What happens to each call:
 
-1. Codes marked `prompt` are sent to Whisper as hints, before your `vocabulary.txt` terms. When the hint
-   list is full they get about 60 characters (8 or so codes), the ones lowest in the file first; see
-   "How the hint list is shared".
+1. Codes marked `prompt` are sent to Whisper as hints, before your `vocabulary.txt` terms.
 2. Spoken codes in the list are rewritten: "ten four" or "10 4" becomes `10-4`, "signal thirty three"
    becomes `Signal 33`. Bare four-digit numbers like `1023` are left alone, because they are usually
    call signs.
@@ -675,35 +673,11 @@ Whisper also gets street and unit names learned from the call log, so nothing ne
   unit call signs said most often (three times or more). These are better hints than the biggest roads,
   many of which hardly ever come up on the radio.
 
-They take up to 160 characters of the hint list (see the shares below). Settings are under `[hints]` in
-config.toml; `enabled = false` turns them off. To see whether they help, run **compare-hints.bat**: it runs
-the same calls without and with the learned hints and scores both against your fixes.
-
-### How the hint list is shared
-
-Whisper only reads about 600 characters of hints, and all the lists together are often twice that. So
-each kind of hint has its own share of the 600:
-
-| Kind | Share (characters) | Comes from |
-| --- | --- | --- |
-| Streets and landmarks | 160 (about 8-10 names) | `places.csv` |
-| 10-codes | 60 | `codes.csv`, rows with `prompt` = `yes` |
-| Learned corrections | 80 | `corrections.csv` (words fixed on the call log page) |
-| Hints learned from your calls | 110 | the call log (above) |
-| Your vocabulary | 190 | `vocabulary.txt` |
-
-A long list is cut to its share, so it can no longer push the others out. Before the shares, the
-vocabulary and the learned hints filled the whole list and not one street name reached Whisper. Room a
-list does not need goes to the others, so when everything fits nothing is cut. Each list keeps its most
-important terms: the biggest roads of the talkgroup's town, the codes lowest in `codes.csv`, the most
-often fixed corrections, the incidents going on now, and the **last** lines of `vocabulary.txt` (put the
-names you need most at the bottom). Spoken codes are still written as 10-4 after Whisper, whether or not
-they were in the list.
-
-`transcriber.log` has one line per call saying what the list held, for example
-`Call 528001 hint list 598 chars: places 10 of 25, codes 8 of 15, corrections 10 of 21, learned 6, vocabulary 23 of 36`.
-"10 of 25" means 10 of the 25 offered made it in; a single number means none of that kind was cut. The
-terms themselves are not written to the log. Air calls use their own list and get no line.
+They take about 160 characters of the hint list. Whisper only reads about 600, so when the list is full
+the biggest-roads list and the 10-codes are dropped first (spoken codes are still written as 10-4 after
+Whisper). Your vocabulary.txt is never dropped for them. Settings are under `[hints]` in config.toml;
+`enabled = false` turns them off. To see whether they help, run **compare-hints.bat**: it runs the same
+calls without and with the learned hints and scores both against your fixes.
 
 ### Self-check and careful retry
 
@@ -934,9 +908,7 @@ failure") to On in the BIOS so it turns itself back on.
   `english_only` blocks those characters while Whisper writes (faster-whisper) and removes any left
   afterwards; a call that is mostly another script is dropped.
 * Keep vocabulary.txt to your own names. Whisper repeats hint words back on unclear audio, and the old
-  sample terms ("Engine 12", "Main Street") are now ignored for that reason. When the hint list is full,
-  vocabulary.txt gets about 190 characters and its last lines are kept first ("How the hint list is
-  shared").
+  sample terms ("Engine 12", "Main Street") are now ignored for that reason.
 * Whisper invents words on silence. The service drops calls shorter than `min_duration_s`, runs voice
   activity filtering, discards segments Whisper flags as non-speech, and treats each call on its own.
 * Each call is cleaned before Whisper hears it (`[audio]` in config.toml): only the voice band is kept,

@@ -264,8 +264,12 @@ CREATE TRIGGER IF NOT EXISTS calls_ad AFTER DELETE ON calls BEGIN
     VALUES ('delete', old.id, old.transcript, old.talkgroup_label, old.talker_alias);
 END;
 -- Only when the indexed text changes: the map marks every call it looks at (map_status), and a map
--- rebuild resets thousands of them at once, which must not re-index each one's transcript.
-CREATE TRIGGER IF NOT EXISTS calls_au AFTER UPDATE OF transcript, talkgroup_label, talker_alias ON calls BEGIN
+-- rebuild resets thousands of them at once, which must not re-index each one's transcript. The WHEN
+-- also skips an update that writes the same text again (a fix saved unchanged, a call transcribed again
+-- to the same words).
+CREATE TRIGGER IF NOT EXISTS calls_au AFTER UPDATE OF transcript, talkgroup_label, talker_alias ON calls
+WHEN old.transcript IS NOT new.transcript OR old.talkgroup_label IS NOT new.talkgroup_label
+    OR old.talker_alias IS NOT new.talker_alias BEGIN
     INSERT INTO calls_fts(calls_fts, rowid, transcript, talkgroup_label, talker_alias)
     VALUES ('delete', old.id, old.transcript, old.talkgroup_label, old.talker_alias);
     INSERT INTO calls_fts(rowid, transcript, talkgroup_label, talker_alias)
@@ -313,8 +317,10 @@ class Database:
                 "SELECT 1 FROM sqlite_master WHERE name = 'calls_fts'").fetchone() is not None
             update_trigger = self._conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'calls_au'").fetchone()
-            if update_trigger and "UPDATE OF" not in update_trigger[0].upper():
-                # Older call logs re-indexed a call on any change, even of its map status (FTS_SCHEMA).
+            if update_trigger and not ("UPDATE OF" in update_trigger[0].upper()
+                                       and "WHEN" in update_trigger[0].upper()):
+                # Older call logs re-indexed a call on any change, even of its map status, or when the
+                # same text was written again (FTS_SCHEMA). CREATE ... IF NOT EXISTS would keep the old one.
                 self._conn.execute("DROP TRIGGER calls_au")
             self._conn.executescript(FTS_SCHEMA)
             if not had_fts:

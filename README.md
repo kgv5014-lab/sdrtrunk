@@ -50,6 +50,8 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   and a name taken from those tags would change, and rename the folder, with every commit. The watchdog,
   edit-mode.bat and the updater find the folder by themselves when the name changes. When a new upstream release
   (for example `v1.2.0`) is merged in, change `projectVersion` to match (`1.2.0-plus`).
+  Upstream's "Creating a Release" steps below do not apply to SDRTrunk Plus: the fixed name wins over a tag, so
+  a tagged release build would stop at its version check.
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

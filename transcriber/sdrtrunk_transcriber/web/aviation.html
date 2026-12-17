@@ -268,7 +268,8 @@ $('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout
 $('more').addEventListener('click', () => load(true));
 renderChannels();
 tick();
-setInterval(tick, 5000);
+const refreshEvery = window.whileSeen || setInterval;   // refreshes pause while the page is hidden (app-frame.js)
+refreshEvery(tick, 5000);
 </script>
 </body>
 </html>

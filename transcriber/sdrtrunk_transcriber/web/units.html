@@ -142,7 +142,8 @@ async function load() {
   render();
 }
 load();
-setInterval(load, 10000);
+const refreshEvery = window.whileSeen || setInterval;   // refreshes pause while the page is hidden (app-frame.js)
+refreshEvery(load, 10000);
 </script>
 </body>
 </html>

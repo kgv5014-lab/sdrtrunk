@@ -102,6 +102,8 @@ function show(tab, url) {
   const page = onMap(tab) ? 'map' : tab;
   const f = frame(page, url);
   for (const other of Object.values(frames)) other.classList.toggle('on', other === f);
+  // The tab brought to the front catches up on refreshes it skipped while behind (app-frame.js).
+  try { if (f.contentWindow.pageShown) f.contentWindow.pageShown(); } catch (e) { /* still loading */ }
   buttons.forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   const more = document.getElementById('more-btn');
   if (more) more.classList.toggle('on', phone.matches && !!button(tab).dataset.more);

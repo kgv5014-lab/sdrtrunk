@@ -234,7 +234,9 @@ $("airmute").onclick = async () => {
 loadTalkgroups();
 loadSecret();
 loadAirMute();
-setInterval(loadAirMute, 15000);
+// Only the mute switch waits while the page is hidden. The stream and what is playing (refresh, which
+// also names the call on a locked phone's screen) keep going while it plays.
+(window.whileSeen || setInterval)(loadAirMute, 15000);
 </script>
 </body>
 </html>

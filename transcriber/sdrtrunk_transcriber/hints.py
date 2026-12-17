@@ -72,7 +72,8 @@ def place_names(label: str | None) -> list[str]:
 
 def unit_names(text: str | None) -> list[str]:
     """Unit call signs in a transcript, as hints: "medic 2081" -> "Medic 2081"."""
-    # Imported here: incidents.py imports worker.py, which uses share_out from this module.
+    # Imported here: incidents.py imports worker.py, so a worker.py that imports this module (for
+    # share_out) would otherwise be a circular import.
     from .incidents import units_in
     found = []
     for unit in sorted(units_in(text)):
@@ -96,25 +97,31 @@ def fit(terms: list[str], chars: int) -> list[str]:
     return picked
 
 
+# Short names for the log line (HintList.summary).
+LOG_NAMES = {"places": "places", "codes": "codes", "corrections": "fixes", "learned": "learned",
+             "vocabulary": "vocab"}
+
+
 @dataclass
 class HintList:
-    """What one call's hint list holds: the terms in prompt order, and per kind how many terms were kept
-    out of how many offered."""
+    """What one call's hint list holds: the terms in prompt order, and per kind how many of its terms
+    reached the list out of how many it offered. A term in two lists counts for both."""
     terms: list[str]
     kept: dict[str, int]
     offered: dict[str, int]
 
     def summary(self) -> str:
-        """Short, for the log: "560 chars: places 8 of 23, codes 8 of 15, corrections 10 of 21,
-        learned 6, vocabulary 15 of 36". A kind with nothing cut shows one number."""
-        parts = [f"{kind} {self.kept[kind]}" + (f" of {self.offered[kind]}" if self.kept[kind] < self.offered[kind]
-                                                 else "") for kind in KINDS]
-        return f"{len(', '.join(self.terms))} chars: " + ", ".join(parts)
+        """Short, for the log: "hints 598: places 10/25 codes 8/15 fixes 10/21 learned 6 vocab 23/36"
+        (characters, then per kind kept/offered). A kind with nothing cut shows one number; a kind that
+        offered nothing is left out."""
+        parts = [f"{LOG_NAMES[kind]} {self.kept[kind]}" + (f"/{self.offered[kind]}" if self.kept[kind] < self.offered[kind]
+                 else "") for kind in KINDS if self.offered[kind]]
+        return f"hints {len(', '.join(self.terms))}: " + " ".join(parts)
 
     def log(self, call_id) -> None:
         """One line per call; the terms themselves only at DEBUG."""
-        log.info("Call %s hint list %s", call_id, self.summary())
-        log.debug("Call %s hint list: %s", call_id, ", ".join(self.terms))
+        log.info("Call %s %s", call_id, self.summary())
+        log.debug("Call %s hints: %s", call_id, ", ".join(self.terms))
 
 
 def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
@@ -122,38 +129,47 @@ def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
     """The hint list for one call, at most limit characters once joined with ", ". Each list is least
     important first. Each kind gets its share (SHARES, scaled to limit), taken from the end of its list;
     room left over then goes to the kinds still waiting, from the prompt's end backwards (vocabulary
-    first, places last), as the list was filled before the shares."""
+    first, places last), as the list was filled before the shares.
+    A term in two lists is in the list once. The kinds are filled from the prompt's end backwards, so it
+    sits in the later list when it is kept there, where Whisper weighs it most; when that list cut it, the
+    earlier list can still keep it. Duplicates are skipped against what is kept, not against what is
+    offered, so a term is never lost from both lists."""
     lists = {"places": list(places), "codes": list(codes), "corrections": list(corrections),
              "learned": list(learned), "vocabulary": list(vocabulary)}
-    # A term in two lists (a learned street that is also a big road) is kept where it is weighed most.
-    last = {}
-    for kind in KINDS:
-        for index, term in enumerate(lists[kind]):
-            last[term.lower()] = (kind, index)
-    lists = {kind: [t for i, t in enumerate(terms) if last[t.lower()] == (kind, i)] for kind, terms in lists.items()}
-    taken = dict.fromkeys(KINDS, 0)
+    picked = {kind: [] for kind in KINDS}  # Per kind, the terms kept, from the end of its list backwards.
+    looked = dict.fromkeys(KINDS, 0)  # Per kind, how many terms from the end of its list were looked at.
+    in_list = set()  # The kept terms, in lower case.
 
     def take(kind: str, chars: int) -> int:
-        """Takes terms from the end of a kind's list while they fit in chars; the characters used."""
+        """Takes terms from the end of a kind's list while they fit in chars, skipping (at no cost) any
+        already in the list; the characters used."""
         terms, spent = lists[kind], 0
-        while taken[kind] < len(terms):
-            cost = len(terms[-1 - taken[kind]]) + 2
-            if spent + cost > chars:
-                break
-            spent += cost
-            taken[kind] += 1
+        while looked[kind] < len(terms):
+            term = terms[-1 - looked[kind]]
+            if term.lower() not in in_list:
+                cost = len(term) + 2
+                if spent + cost > chars:
+                    break
+                spent += cost
+                in_list.add(term.lower())
+                picked[kind].append(term)
+            looked[kind] += 1
         return spent
 
     # The last term has no ", " after it.
     room = limit + 2
     total = sum(SHARES.values())
     used = 0
-    for kind in KINDS:
+    # The shares add up to at most limit, so the order of this first round changes only which list keeps a
+    # term that is in two.
+    for kind in reversed(KINDS):
         used += take(kind, min(SHARES[kind] * limit // total, room - used))
     for kind in reversed(KINDS):
         used += take(kind, room - used)
-    terms = [t for kind in KINDS for t in lists[kind][len(lists[kind]) - taken[kind]:]]
-    return HintList(terms, taken, {kind: len(lists[kind]) for kind in KINDS})
+    terms = [t for kind in KINDS for t in reversed(picked[kind])]
+    offered = {kind: {t.lower() for t in lists[kind]} for kind in KINDS}
+    return HintList(terms, {kind: len(offered[kind] & in_list) for kind in KINDS},
+                    {kind: len(offered[kind]) for kind in KINDS})
 
 
 class LearnedHints:

@@ -172,7 +172,7 @@ def test_nothing_is_cut_when_the_lists_fit():
     held = share_out(**lists)
     assert held.terms == prompt_terms(*lists.values()) == [t for terms in lists.values() for t in terms]
     assert held.kept == held.offered == {"places": 8, "codes": 10, "corrections": 5, "learned": 4, "vocabulary": 6}
-    assert " of " not in held.summary()
+    assert "/" not in held.summary()
 
 
 def test_room_a_kind_leaves_goes_to_the_others():
@@ -192,7 +192,8 @@ def test_room_a_kind_leaves_goes_to_the_others():
 def test_a_term_in_two_lists_is_kept_in_the_later_one():
     held = share_out(places=["Main Street", "Oak Lane"], learned=["main street"], vocabulary=["Tac 1"])
     assert held.terms == ["Oak Lane", "main street", "Tac 1"]
-    assert held.offered["places"] == 1
+    # Both street names reached the list, so nothing of the places was cut.
+    assert held.offered["places"] == held.kept["places"] == 2 and held.kept["learned"] == 1
 
 
 def test_a_smaller_limit_scales_the_shares():
@@ -208,12 +209,43 @@ def test_one_short_log_line_per_call(caplog):
         held.log(528001)
     lines = [r.getMessage() for r in caplog.records]
     assert len(lines) == 1
-    assert lines[0] == (f"Call 528001 hint list {len(', '.join(held.terms))} chars: places 10 of 25, codes 3, "
-                        f"corrections {held.kept['corrections']} of 60, learned 2, "
-                        f"vocabulary {held.kept['vocabulary']} of 120")
+    assert lines[0] == (f"Call 528001 hints {len(', '.join(held.terms))}: places 10/25 codes 3 "
+                        f"fixes {held.kept['corrections']}/60 learned 2 vocab {held.kept['vocabulary']}/120")
+    # A kind that offered nothing is left out.
+    assert share_out(places=streets(2), vocabulary=vocabulary(2)).summary() == "hints 40: places 2 vocab 2"
     # The terms themselves only at DEBUG.
     assert "Aster" not in lines[0]
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger="sdrtrunk_transcriber.hints"):
         held.log(528001)
     assert "Aster 24 Lane" in caplog.records[-1].getMessage()
+
+
+def test_a_term_cut_from_vocabulary_still_comes_from_its_own_list():
+    # A code and a correction that are also the first lines of vocabulary.txt, at live-like sizes: the
+    # vocabulary keeps only its last lines, so they must come from the codes and the corrections.
+    held = share_out(places=streets(24), codes=codes(14) + ["Signal 9"], corrections=fixes(15) + ["Brindle Pike"],
+                     vocabulary=["signal 9", "brindle pike"] + [f"Unitname {i:02d}" for i in range(34)])
+    lowered = [t.lower() for t in held.terms]
+    assert "signal 9" in lowered and "brindle pike" in lowered
+    assert len(lowered) == len(set(lowered)) and len(", ".join(held.terms)) <= 600
+    # Every code the user has is counted, and the one in both lists counts as kept.
+    assert held.offered["codes"] == 15 and held.offered["corrections"] == 16
+    assert held.terms[held.kept["places"] + held.kept["codes"] - 1] == "Signal 9"
+    assert held.kept["vocabulary"] < 36
+
+
+def test_a_term_kept_in_vocabulary_leaves_room_in_its_own_list():
+    # The code is in the part of the vocabulary that is kept: it is there once, and the codes' own share
+    # goes to the codes before it.
+    held = share_out(codes=codes(40), vocabulary=vocabulary(199) + ["10-39"])
+    assert held.terms.count("10-39") == 1 and held.terms[-1] == "10-39"
+    in_list = [t for t in held.terms if t.startswith("10-")]
+    assert in_list[:-1] == codes(39)[-(len(in_list) - 1):] and held.kept["codes"] == len(in_list) > 8
+
+
+def test_the_log_line_is_short():
+    # The longest it gets: a 7-digit call number and every kind cut, with 3-digit counts.
+    held = share_out(places=streets(250), codes=codes(400), corrections=fixes(900), learned=units(150),
+                     vocabulary=vocabulary(2000))
+    assert len(f"Call 1234567 {held.summary()}") <= 90

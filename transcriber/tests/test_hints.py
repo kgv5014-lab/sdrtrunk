@@ -167,12 +167,28 @@ def test_place_names_keep_their_share_when_the_other_kinds_are_large():
 
 
 def test_nothing_is_cut_when_the_lists_fit():
-    # Normal sizes, about 330 characters in all: the list is the same as before the shares.
-    lists = dict(places=streets(8), codes=codes(10), corrections=fixes(5), learned=units(4), vocabulary=vocabulary(6))
+    # Normal sizes, about 330 characters in all: the list is the same as before the shares. A learned
+    # street that is also a big road is there once, where it was before: in the later list, as spelled there.
+    lists = dict(places=streets(8), codes=codes(10), corrections=fixes(5), learned=units(4) + ["aster 3 lane"],
+                 vocabulary=vocabulary(6))
     held = share_out(**lists)
-    assert held.terms == prompt_terms(*lists.values()) == [t for terms in lists.values() for t in terms]
-    assert held.kept == held.offered == {"places": 8, "codes": 10, "corrections": 5, "learned": 4, "vocabulary": 6}
+    assert held.terms == prompt_terms(*lists.values())
+    assert held.terms == [t for terms in lists.values() for t in terms if t != "Aster 3 Lane"]
+    assert held.kept == held.offered == {"places": 8, "codes": 10, "corrections": 5, "learned": 5, "vocabulary": 6}
     assert "/" not in held.summary()
+
+
+def test_a_list_that_fits_is_the_same_as_before_even_past_a_share():
+    # Everything fits (about 420 characters), but the vocabulary is past its own share of 190. A term in
+    # both the corrections and the early vocabulary is still where it was before the shares (in the
+    # vocabulary, spelled as there), and the order is the same as before.
+    lists = dict(places=streets(3), corrections=["brindle pike", "Fixword 1"],
+                 vocabulary=["Brindle Pike"] + vocabulary(45))
+    held = share_out(**lists)
+    assert len(", ".join(held.terms)) < 600
+    assert held.terms == prompt_terms(*lists.values())
+    assert held.terms[5] == "Brindle Pike" and "brindle pike" not in held.terms
+    assert held.kept == held.offered
 
 
 def test_room_a_kind_leaves_goes_to_the_others():

@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import airtalk, audio, selfcheck
+from . import airtalk, audio, hints, selfcheck
 from .address_fix import heard_note
 from .backends import Backend
 from .codes import CodeBook, to_twelve_hour
@@ -66,10 +66,7 @@ def load_vocabulary(path: Path) -> list[str]:
 def prompt_terms(*term_lists: list[str]) -> list[str]:
     """The hint terms that fit in a Whisper prompt. Whisper only reads the last ~224 tokens of a
     prompt, so when there are too many the earliest terms are dropped."""
-    terms = [t for terms in term_lists for t in terms]
-    # A term in two lists (a learned street that is also a big road) is kept where it is weighed most.
-    last = {t.lower(): i for i, t in enumerate(terms)}
-    terms = [t for i, t in enumerate(terms) if last[t.lower()] == i]
+    terms = hints.once_each([t for terms in term_lists for t in terms])
     while terms and len(", ".join(terms)) > PROMPT_LIMIT:
         terms.pop(0)
     return terms
@@ -132,9 +129,13 @@ class TranscriptionWorker:
         # Places first (dropped first when it's too long), then codes, then words fixed on the call log
         # page, then streets and units learned from the call log, then the user's own vocabulary, which
         # Whisper weighs most as it comes last.
+        # Each kind keeps its own share of the room (hints.SHARES), so a long list can't push the others out.
         learned = self.hints.terms(call.get("talkgroup"), call.get("call_time")) if self.hints and call else []
-        return prompt_terms(self.placebook.prompt_terms(*context), self.codebook.prompt_terms(),
-                            self.corrections.prompt_terms(), learned, self.vocabulary)
+        held = hints.share_out(self.placebook.prompt_terms(*context), self.codebook.prompt_terms(),
+                               self.corrections.prompt_terms(), learned, self.vocabulary, limit=PROMPT_LIMIT)
+        if call and call.get("id") is not None:
+            held.log(call["id"])
+        return held.terms
 
     def prompt(self, *context: str | None, call: dict | None = None) -> str:
         return ", ".join(self.prompt_terms(*context, call=call))

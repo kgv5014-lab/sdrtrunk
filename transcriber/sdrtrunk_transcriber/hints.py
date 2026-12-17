@@ -97,6 +97,13 @@ def fit(terms: list[str], chars: int) -> list[str]:
     return picked
 
 
+def once_each(terms: list[str]) -> list[str]:
+    """Each term once (case ignored), at its last place in the list and as spelled there: a term in two
+    lists (a learned street that is also a big road) is kept where Whisper weighs it most."""
+    last = {t.lower(): i for i, t in enumerate(terms)}
+    return [t for i, t in enumerate(terms) if last[t.lower()] == i]
+
+
 # Short names for the log line (HintList.summary).
 LOG_NAMES = {"places": "places", "codes": "codes", "corrections": "fixes", "learned": "learned",
              "vocabulary": "vocab"}
@@ -133,9 +140,16 @@ def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
     A term in two lists is in the list once. The kinds are filled from the prompt's end backwards, so it
     sits in the later list when it is kept there, where Whisper weighs it most; when that list cut it, the
     earlier list can still keep it. Duplicates are skipped against what is kept, not against what is
-    offered, so a term is never lost from both lists."""
+    offered, so a term is never lost from both lists.
+    When every term fits, the list is the one the service sent before the shares: each term once, at its
+    last place and as spelled there (worker.prompt_terms)."""
     lists = {"places": list(places), "codes": list(codes), "corrections": list(corrections),
              "learned": list(learned), "vocabulary": list(vocabulary)}
+    offered = {kind: {t.lower() for t in lists[kind]} for kind in KINDS}
+    every = once_each([t for kind in KINDS for t in lists[kind]])
+    if len(", ".join(every)) <= limit:
+        return HintList(every, {kind: len(offered[kind]) for kind in KINDS},
+                        {kind: len(offered[kind]) for kind in KINDS})
     picked = {kind: [] for kind in KINDS}  # Per kind, the terms kept, from the end of its list backwards.
     looked = dict.fromkeys(KINDS, 0)  # Per kind, how many terms from the end of its list were looked at.
     in_list = set()  # The kept terms, in lower case.
@@ -167,7 +181,6 @@ def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
     for kind in reversed(KINDS):
         used += take(kind, room - used)
     terms = [t for kind in KINDS for t in reversed(picked[kind])]
-    offered = {kind: {t.lower() for t in lists[kind]} for kind in KINDS}
     return HintList(terms, {kind: len(offered[kind] & in_list) for kind in KINDS},
                     {kind: len(offered[kind]) for kind in KINDS})
 

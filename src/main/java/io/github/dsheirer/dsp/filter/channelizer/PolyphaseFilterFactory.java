@@ -32,7 +32,10 @@ import org.slf4j.LoggerFactory;
  *
  * The default is the Vector API filter (VectorPolyphaseFilter) when the CPU's preferred vector width is at least 256
  * bits and vector operations are turned on in the Performance settings, otherwise the channelizer's built-in Java loop.
- * Both give bit-for-bit identical output; the vector filter takes about half the CPU time.
+ * Both give bit-for-bit identical output; the vector filter takes about half the CPU time.  A channelizer that uses the
+ * vector filter starts on the Java loop and switches to the vector filter once a once-per-JVM background warm-up has
+ * compiled it and found it faster (HandOffPolyphaseFilter, PolyphaseFilterWarmUp), because uncompiled Vector API code is
+ * several times slower than real time.
  *
  * The default is fixed rather than calibrated: a new calibration type would make every existing user's stored
  * calibrations incomplete, which shows the calibration dialog at the next start with windows and runs a blocking
@@ -165,18 +168,23 @@ public final class PolyphaseFilterFactory
      * @param alignedFilter prototype filter rearranged for the inline sample buffer
      * @param subChannelCount number of I/Q sub-channels (2x the channel count)
      * @param tapsPerChannel of the polyphase filter
-     * @return a new filter for the channelizer, or null when the channelizer should use its built-in Java loop
+     * @return a new filter for the channelizer (a HandOffPolyphaseFilter, which starts on the Java loop and switches to
+     * the vector filter when it is compiled), or null when the channelizer should use its built-in Java loop
      */
     public static PolyphaseFilter getChannelizerFilter(float[] alignedFilter, int subChannelCount, int tapsPerChannel)
     {
-        Selection selection = getSelection(System.getProperty(SELECTION_PROPERTY), PolyphaseFilterFactory::getDefault);
+        String property = System.getProperty(SELECTION_PROPERTY);
+        Selection selection = getSelection(property, PolyphaseFilterFactory::getDefault);
 
         if(selection.implementation() == Implementation.VECTOR_SIMD_PREFERRED)
         {
             try
             {
-                PolyphaseFilter filter = getFilter(selection.implementation(), alignedFilter, subChannelCount,
-                    tapsPerChannel);
+                //The Java loop until the JVM's background warm-up has compiled the vector filter (review finding F1)
+                boolean vectorSelected = property != null &&
+                    property.trim().toLowerCase(Locale.ROOT).equals(SELECTION_VECTOR);
+                PolyphaseFilter filter = new HandOffPolyphaseFilter(alignedFilter, subChannelCount, tapsPerChannel,
+                    PolyphaseFilterWarmUp.getInstance(), vectorSelected);
                 LOGGER.info("Polyphase channelizer filter: " + filter.getDescription() + " (" + selection.reason() + ")");
                 return filter;
             }

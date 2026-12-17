@@ -124,6 +124,14 @@ public class VectorPolyphaseFilter extends PolyphaseFilter
         return SPECIES.vectorBitSize();
     }
 
+    /**
+     * Number of floats in one vector on this CPU.
+     */
+    static int getLaneCount()
+    {
+        return LANES;
+    }
+
     @Override
     public String getDescription()
     {

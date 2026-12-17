@@ -180,7 +180,8 @@ public class PolyphaseFilterTest
 
         assertNull(ChannelizerFilterRuns.withSelection(PolyphaseFilterFactory.SELECTION_JAVA,
             () -> PolyphaseFilterFactory.getChannelizerFilter(filter, 16, 3)), "java selects the built-in loop");
-        assertInstanceOf(VectorPolyphaseFilter.class, ChannelizerFilterRuns.withSelection(
+        //The vector filter comes with its start on the Java loop (review finding F1)
+        assertInstanceOf(HandOffPolyphaseFilter.class, ChannelizerFilterRuns.withSelection(
             PolyphaseFilterFactory.SELECTION_VECTOR, () -> PolyphaseFilterFactory.getChannelizerFilter(filter, 16, 3)));
 
         PolyphaseFilter standard = ChannelizerFilterRuns.withSelection(null,
@@ -188,7 +189,7 @@ public class PolyphaseFilterTest
 
         if(PolyphaseFilterFactory.getDefault().implementation() == Implementation.VECTOR_SIMD_PREFERRED)
         {
-            assertInstanceOf(VectorPolyphaseFilter.class, standard);
+            assertInstanceOf(HandOffPolyphaseFilter.class, standard);
         }
         else
         {
@@ -260,10 +261,16 @@ public class PolyphaseFilterTest
     {
         assumeTrue(ChannelizerFilterRuns.isAllocationMeasured(), "JVM doesn't measure thread allocation");
 
+        //The default path measures the vector filter once the warm-up has compiled it
+        PolyphaseFilterWarmUp warmUp = PolyphaseFilterWarmUp.getInstance();
+        assertTrue(warmUp.await(120, TimeUnit.SECONDS), "vector filter warm-up finished");
+
         for(String selection : new String[]{PolyphaseFilterFactory.SELECTION_JAVA,
-            PolyphaseFilterFactory.SELECTION_VECTOR})
+            PolyphaseFilterFactory.SELECTION_VECTOR, PolyphaseFilterFactory.SELECTION_DEFAULT})
         {
             ComplexPolyphaseChannelizerM2 channelizer = ChannelizerFilterRuns.createUnstarted(2_400_000.0, selection);
+            boolean vector = PolyphaseFilterFactory.getSelection(selection, PolyphaseFilterFactory::getDefault)
+                .implementation() == Implementation.VECTOR_SIMD_PREFERRED;
             //20 buffers of 2048 complex samples (one 96-channel block is 48 complex samples)
             float[] samples = ChannelizerFilterRuns.getSamples(20 * 4096, 11);
             List<InterleavedComplexSamples> buffers = new ArrayList<>();
@@ -289,8 +296,10 @@ public class PolyphaseFilterTest
             System.out.println("Channelizer receive() at 2.4 MSPS with the " + selection + " filter, bytes allocated " +
                 "per block after warm-up: " + Arrays.toString(bytesPerBlock));
 
-            if(selection.equals(PolyphaseFilterFactory.SELECTION_VECTOR))
+            if(vector)
             {
+                assertTrue(assertInstanceOf(HandOffPolyphaseFilter.class, channelizer.getPolyphaseFilter())
+                    .isUsingVector(), selection + ": measured the vector filter (" + warmUp.getSummary() + ")");
                 double minimum = Arrays.stream(bytesPerBlock).min().orElseThrow();
                 assertTrue(minimum <= MAXIMUM_BYTES_PER_BLOCK, "channelizer with the vector filter allocates " +
                     minimum + " bytes per block: " + Arrays.toString(bytesPerBlock));
@@ -298,7 +307,7 @@ public class PolyphaseFilterTest
         }
     }
 
-    private static void assertBitIdentical(float[] expected, float[] actual, String context)
+    static void assertBitIdentical(float[] expected, float[] actual, String context)
     {
         assertEquals(expected.length, actual.length, context + ": length");
 

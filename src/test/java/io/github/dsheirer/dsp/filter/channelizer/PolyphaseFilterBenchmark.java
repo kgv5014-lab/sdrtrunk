@@ -49,7 +49,11 @@ import jdk.incubator.vector.FloatVector;
  *     <li>Channelizer: receive() of a whole channelizer at 2.4 MSPS (copying, filtering and reordering each block; the
  *     IFFT runs on another thread and is the same for both), each selection in its own forked JVM so that the JIT
  *     compiler's profiles of shared call sites are not mixed.  The forks run in A B B A order.  Each fork also measures
- *     the bytes allocated per block.</li>
+ *     the bytes allocated per block.  The vector fork times only after the vector filter's warm-up has finished.</li>
+ *     <li>Startup: the first four seconds of 2.4 MSPS radio data in a fresh JVM, in buffers of 2048 complex samples
+ *     given in real time a quarter second at a time (the time to process each quarter second is measured), for the Java loop, the vector filter used from the first block (vector-direct, before review
+ *     finding F1 was fixed) and the vector filter as SDRTrunk uses it (on the Java loop until the background warm-up
+ *     has compiled it).  Each in its own fresh JVM.</li>
  * </ol>
  *
  * Every run checks first that the two filters give bit-identical output.  It reads no settings: it uses the in-memory
@@ -63,7 +67,15 @@ public class PolyphaseFilterBenchmark
 {
     private static final String MEMORY_PREFERENCES = "io.github.dsheirer.settings.MemoryPreferencesFactory";
     private static final String CHILD = "--channelizer-child";
+    private static final String COLD_CHILD = "--channelizer-cold-child";
     private static final String RESULT = "RESULT";
+    private static final String COLD = "COLD";
+    /**
+     * Startup selection of the benchmark only: the vector filter from the first block, without the warm-up hand-off.
+     */
+    private static final String VECTOR_DIRECT = "vector-direct";
+    private static final int COLD_QUARTERS = 16;
+    private static final int COLD_BUFFER_COMPLEX_SAMPLES = 2048;
     private static final double LIVE_SAMPLE_RATE = 2_400_000.0;
     private static final int LIVE_TUNERS = 4;
     /**
@@ -127,6 +139,12 @@ public class PolyphaseFilterBenchmark
             return;
         }
 
+        if(args.length > 0 && args[0].equals(COLD_CHILD))
+        {
+            new PolyphaseFilterBenchmark().coldChild(args[1], Double.parseDouble(args[2]));
+            return;
+        }
+
         Path report = Path.of(args.length > 0 ? args[0] : "build/channelizer-filter-benchmark.txt");
         new PolyphaseFilterBenchmark().run(report);
     }
@@ -180,6 +198,14 @@ public class PolyphaseFilterBenchmark
             "for both.");
         line("");
         channelizer();
+
+        line("");
+        line("3. Startup: the first 4 seconds of 2.4 MSPS radio data in a fresh JVM, given in real time a quarter " +
+            "second at a time: time to process each quarter second, and percent of real time");
+        line("   vector-direct is the vector filter from the first block (before review finding F1 was fixed); vector " +
+            "is the Java loop until the background warm-up has compiled the vector filter, as SDRTrunk runs it.");
+        line("");
+        coldStart();
 
         Files.createDirectories(reportPath.toAbsolutePath().getParent());
         Files.writeString(reportPath, mReport.toString(), StandardCharsets.UTF_8);
@@ -316,7 +342,7 @@ public class PolyphaseFilterBenchmark
 
         for(String selection : order)
         {
-            String[] result = fork(selection, LIVE_SAMPLE_RATE);
+            String[] result = fork(CHILD, RESULT, selection, LIVE_SAMPLE_RATE);
             int index = selection.equals(selections[0]) ? 0 : 1;
             //RESULT selection description median min max q1 q3 bytesPerBlock
             Stats stats = new Stats(Double.parseDouble(result[3]), Double.parseDouble(result[4]),
@@ -351,7 +377,8 @@ public class PolyphaseFilterBenchmark
      * Runs a child JVM with the same JVM options and class path, with the filter selection property set.
      * @return the child's RESULT line, split on spaces
      */
-    private String[] fork(String selection, double sampleRate) throws IOException, InterruptedException
+    private String[] fork(String mode, String tag, String selection, double sampleRate) throws IOException,
+        InterruptedException
     {
         String java = ProcessHandle.current().info().command().orElse(Path.of(System.getProperty("java.home"), "bin",
             "java").toString());
@@ -369,7 +396,9 @@ public class PolyphaseFilterBenchmark
         }
 
         options.add("-Djava.util.prefs.PreferencesFactory=" + MEMORY_PREFERENCES);
-        options.add("-D" + PolyphaseFilterFactory.SELECTION_PROPERTY + "=" + selection);
+        //vector-direct is a channelizer with the Java loop selected whose filter the child replaces
+        options.add("-D" + PolyphaseFilterFactory.SELECTION_PROPERTY + "=" + (selection.equals(VECTOR_DIRECT) ?
+            PolyphaseFilterFactory.SELECTION_JAVA : selection));
 
         for(String name : List.of("benchmark.quick", "benchmark.rounds", "benchmark.roundMillis",
             "benchmark.warmupMillis"))
@@ -402,7 +431,7 @@ public class PolyphaseFilterBenchmark
             command.add(java);
             command.add("@" + argumentFile.toAbsolutePath());
             command.add(PolyphaseFilterBenchmark.class.getName());
-            command.add(CHILD);
+            command.add(mode);
             command.add(selection);
             command.add(String.valueOf(sampleRate));
 
@@ -416,7 +445,7 @@ public class PolyphaseFilterBenchmark
 
                 while((text = reader.readLine()) != null)
                 {
-                    if(text.startsWith(RESULT + " "))
+                    if(text.startsWith(tag + " "))
                     {
                         result = text.split(" ");
                     }
@@ -467,6 +496,22 @@ public class PolyphaseFilterBenchmark
         }
 
         ChannelizerFilterRuns.Round round = ChannelizerFilterRuns.receiveRound(channelizer, list);
+
+        //The vector filter runs once the JVM's background warm-up has compiled it: time it from then on
+        if(channelizer.getPolyphaseFilter() instanceof HandOffPolyphaseFilter handOff)
+        {
+            PolyphaseFilterWarmUp warmUp = PolyphaseFilterWarmUp.getInstance();
+
+            if(!warmUp.await(5, TimeUnit.MINUTES))
+            {
+                throw new IllegalStateException("Vector filter warm-up didn't finish in 5 minutes");
+            }
+
+            round.run();
+            System.out.println("Warm-up: " + warmUp.getOutcome() + ", " + warmUp.getSummary() + "; using the vector " +
+                "filter: " + handOff.isUsingVector());
+        }
+
         long end = System.nanoTime() + mWarmupNanos;
 
         while(System.nanoTime() < end)
@@ -504,9 +549,128 @@ public class PolyphaseFilterBenchmark
         Stats stats = Stats.of(nanosPerBlock);
         String description = PolyphaseFilterFactory.getSelection(selection, PolyphaseFilterFactory::getDefault)
             .implementation() == Implementation.VECTOR_SIMD_PREFERRED ?
-            new VectorPolyphaseFilter(new float[2], 2, 1).getDescription() : "Java loop, built into the channelizer";
+            new VectorPolyphaseFilter(new float[2], 2, 1).getDescription() + ", after its warm-up" :
+            "Java loop, built into the channelizer";
         System.out.println(String.format(Locale.ROOT, "%s %s %s %.3f %.3f %.3f %.3f %.3f %.4f", RESULT, selection,
             description.replace(' ', '_'), stats.median(), stats.minimum(), stats.maximum(), stats.lowerQuartile(),
             stats.upperQuartile(), bytesPerBlock));
+    }
+
+    /**
+     * Forks fresh JVMs for the startup measurement and reports the results.
+     */
+    private void coldStart() throws Exception
+    {
+        String[] selections = {PolyphaseFilterFactory.SELECTION_JAVA, VECTOR_DIRECT,
+            PolyphaseFilterFactory.SELECTION_VECTOR};
+        List<List<double[]>> results = List.of(new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        double quarterMillis = 250.0;
+
+        for(int fork = 0; fork < mForks; fork++)
+        {
+            for(int x = 0; x < selections.length; x++)
+            {
+                //Rotate the order each fork
+                int index = (x + fork) % selections.length;
+                String selection = selections[index];
+                //COLD selection q0 ... q15 switchQuarter
+                String[] result = fork(COLD_CHILD, COLD, selection, LIVE_SAMPLE_RATE);
+                double[] millis = new double[COLD_QUARTERS];
+                StringBuilder sb = new StringBuilder();
+
+                for(int q = 0; q < COLD_QUARTERS; q++)
+                {
+                    millis[q] = Double.parseDouble(result[2 + q]);
+                    sb.append(String.format(Locale.ROOT, " %.0f ms (%.0f%%)", millis[q], 100 * millis[q] /
+                        quarterMillis));
+                }
+
+                results.get(index).add(millis);
+                String switched = result[2 + COLD_QUARTERS];
+                line(String.format(Locale.ROOT, "  Fork %-13s%s%s", selection + ":", sb,
+                    switched.equals("-") ? "" : ", switched to the vector filter in quarter " + switched));
+            }
+        }
+
+        line("");
+
+        for(int x = 0; x < selections.length; x++)
+        {
+            List<double[]> forks = results.get(x);
+            double[] first = forks.stream().mapToDouble(m -> m[0]).toArray();
+            double[] total = forks.stream().mapToDouble(m -> Arrays.stream(m).sum()).toArray();
+            line(String.format(Locale.ROOT, "  %-13s first quarter second of data: median %.0f ms (%.0f%% of real " +
+                    "time); first 4 seconds of data: median %.0f ms (%.0f%%)", selections[x] + ":",
+                Stats.of(first).median(), 100 * Stats.of(first).median() / quarterMillis, Stats.of(total).median(),
+                100 * Stats.of(total).median() / (quarterMillis * COLD_QUARTERS)));
+        }
+    }
+
+    /**
+     * Child JVM: times the first quarter seconds of radio data in this fresh JVM, given in real time (it waits for the
+     * rest of each quarter second as SDRTrunk waits for the tuner), and prints one COLD line.
+     */
+    private void coldChild(String selection, double sampleRate) throws Exception
+    {
+        //Created with the property as given on this JVM's command line, like SDRTrunk
+        ComplexPolyphaseChannelizerM2 channelizer = new ComplexPolyphaseChannelizerM2(sampleRate,
+            ChannelizerFilterRuns.TAPS_PER_CHANNEL);
+
+        if(selection.equals(VECTOR_DIRECT))
+        {
+            channelizer.setPolyphaseFilter(new PolyphaseFilterKernel(sampleRate)
+                .newFilter(Implementation.VECTOR_SIMD_PREFERRED));
+        }
+
+        //A quarter second of data in buffers of 2048 complex samples
+        int complexPerQuarter = (int)(sampleRate / 4);
+        float[] samples = ChannelizerFilterRuns.getSamples(2 * complexPerQuarter, 2026);
+        List<InterleavedComplexSamples> buffers = new ArrayList<>();
+
+        for(int pointer = 0; pointer < samples.length; pointer += 2 * COLD_BUFFER_COMPLEX_SAMPLES)
+        {
+            buffers.add(new InterleavedComplexSamples(Arrays.copyOfRange(samples, pointer,
+                Math.min(samples.length, pointer + 2 * COLD_BUFFER_COMPLEX_SAMPLES)), 0));
+        }
+
+        StringBuilder sb = new StringBuilder(COLD + " " + selection);
+        String switched = "-";
+
+        long begin = System.nanoTime();
+
+        for(int quarter = 0; quarter < COLD_QUARTERS; quarter++)
+        {
+            //Real time: the next quarter second of data arrives a quarter second after the last
+            long due = begin + quarter * TimeUnit.MILLISECONDS.toNanos(250);
+
+            while(System.nanoTime() < due)
+            {
+                Thread.sleep(1);
+            }
+
+            long start = System.nanoTime();
+
+            for(InterleavedComplexSamples buffer : buffers)
+            {
+                channelizer.receive(buffer);
+            }
+
+            long nanos = System.nanoTime() - start;
+            sb.append(String.format(Locale.ROOT, " %.3f", nanos / 1e6));
+
+            if(switched.equals("-") && channelizer.getPolyphaseFilter() instanceof HandOffPolyphaseFilter handOff &&
+                handOff.isUsingVector())
+            {
+                switched = String.valueOf(quarter + 1);
+            }
+        }
+
+        if(channelizer.getPolyphaseFilter() instanceof HandOffPolyphaseFilter)
+        {
+            PolyphaseFilterWarmUp warmUp = PolyphaseFilterWarmUp.getInstance();
+            System.out.println("Warm-up: " + warmUp.getOutcome() + ", " + warmUp.getSummary());
+        }
+
+        System.out.println(sb.append(' ').append(switched));
     }
 }

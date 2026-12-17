@@ -28,8 +28,10 @@ package io.github.dsheirer.dsp.filter.channelizer;
  * of samples[windowOffset + t * subChannelCount + c] * filter[t * subChannelCount + c], with a separate float multiply
  * and add for each product.  Every implementation gives bit-for-bit the same result as the channelizer's Java loop.
  *
- * An instance holds only its own copy of the filter and the sizes, all final, and no per-call state, so it doesn't
- * allocate per call and is safe to use from any thread.  Each channelizer still creates its own instance.
+ * The Java loop and vector instances hold only their own copy of the filter and the sizes, all final, and no per-call
+ * state, so they don't allocate per call and are safe to use from any thread.  HandOffPolyphaseFilter, which the
+ * channelizer uses for the vector filter, also remembers once which of the two it uses.  Each channelizer creates its
+ * own instance.
  *
  * First written for the channelizer experiment in task T7 and made the channelizer's default in task T16.
  */

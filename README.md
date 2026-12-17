@@ -58,6 +58,10 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   the CPU time for that step (first rough measurement), so each tuner uses less CPU and there is more room before
   samples are dropped. Nothing to set up, no calibration, and startup is unchanged. SDRTrunk's log
   (`sdrtrunk_app.log`) says which one each tuner uses, in a line starting `Polyphase channelizer filter:`.
+  For about the first second after SDRTrunk starts, the tuners still use the old loop while Java prepares the
+  vector version in the background at low priority (the vector version is slow until then); then they switch to it,
+  with no change in the output. The log says when, in a line starting `Polyphase channelizer filter warm-up:`. If
+  the vector version is not faster on a PC, SDRTrunk keeps the old loop there.
   To go back to the old Java loop without rebuilding: add a Windows environment variable for your account (Start,
   type "environment variables", "Edit environment variables for your account", New) named `SDR_TRUNK_OPTS` with the
   value `-Dsdrtrunk.channelizer.filter=java`, then restart the PC so that the watchdog and SDRTrunk start with it.

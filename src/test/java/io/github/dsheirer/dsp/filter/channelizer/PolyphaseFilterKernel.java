@@ -197,6 +197,14 @@ public final class PolyphaseFilterKernel
         }
     }
 
+    /**
+     * Copy of the prototype filter rearranged for the channelizer's inline sample buffer.
+     */
+    public float[] getAlignedFilter()
+    {
+        return mAlignedFilter.clone();
+    }
+
     public double getSampleRate()
     {
         return mSampleRate;

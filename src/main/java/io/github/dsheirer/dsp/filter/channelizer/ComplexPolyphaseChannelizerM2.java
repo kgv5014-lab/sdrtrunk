@@ -116,7 +116,8 @@ public class ComplexPolyphaseChannelizerM2 extends AbstractComplexPolyphaseChann
      * Filter (multiply-accumulate) implementation chosen by PolyphaseFilterFactory: the Vector API filter by default on
      * CPUs with vectors of at least 256 bits.  Null means the built-in Java loop in process(), which is the default
      * on other CPUs and is selected with -Dsdrtrunk.channelizer.filter=java.  Both give bit-identical output.  Each
-     * channelizer has its own instance, which holds no per-call state.
+     * channelizer has its own instance.  The vector filter comes as a HandOffPolyphaseFilter, which runs the Java loop
+     * until the JVM's background warm-up has compiled the vector filter.
      */
     private PolyphaseFilter mFilter;
     private boolean mTopBlockIndicator = true;
@@ -359,6 +360,30 @@ public class ComplexPolyphaseChannelizerM2 extends AbstractComplexPolyphaseChann
         }
 
         return newMap;
+    }
+
+    /**
+     * Filter implementation in use, or null for the built-in Java loop.  For tests and the benchmark.
+     */
+    PolyphaseFilter getPolyphaseFilter()
+    {
+        return mFilter;
+    }
+
+    /**
+     * Replaces the filter implementation (null for the built-in Java loop) until the next sample rate change.  For
+     * tests and the benchmark only; call it from the thread that calls receive().
+     * @param filter with this channelizer's sub-channel count and taps per channel
+     */
+    void setPolyphaseFilter(PolyphaseFilter filter)
+    {
+        if(filter != null && (filter.getSubChannelCount() != getSubChannelCount() ||
+            filter.getTapsPerChannel() != mTapsPerChannel))
+        {
+            throw new IllegalArgumentException("Filter shape doesn't match the channelizer");
+        }
+
+        mFilter = filter;
     }
 
     /**

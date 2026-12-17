@@ -816,7 +816,10 @@ starts them again. The programs keep running when the watchdog window is closed.
 
 It finds SDRTrunk by looking at the SDRTrunk that is running. If SDRTrunk isn't running when the watchdog
 starts, set `sdrtrunk` under `[watchdog]` in `config.toml` to its `bin\sdr-trunk.bat` (see
-`config.example.toml`), or start SDRTrunk yourself once. The other settings are there too.
+`config.example.toml`), or start SDRTrunk yourself once. The other settings are there too. When an update
+gives SDRTrunk's folder a new name (it is `build\image\sdr-trunk-windows-x86_64-v<version>`), the watchdog,
+the tray's Start and edit-mode.bat use the new folder by themselves, even if `config.toml` still names the
+old one; set it to the new path to stop the "is gone" line in `watchdog.log`.
 
 ### Start everything when the PC boots
 

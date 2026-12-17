@@ -37,6 +37,19 @@ def test_edit_mode_uses_the_configured_sdrtrunk_first():
     assert editmode.find_bat("", []) == ""
 
 
+def test_edit_mode_follows_a_renamed_sdrtrunk_folder(tmp_path):
+    # An update renames build\image\sdr-trunk-windows-x86_64-vunknown to ...-v1.1.0-plus, so the path
+    # in config.toml is gone; edit mode starts the new folder's sdr-trunk.bat instead.
+    from sdrtrunk_transcriber import editmode, watchdog
+    image = tmp_path / "build" / "image"
+    new_bin = image / "sdr-trunk-windows-x86_64-v1.1.0-plus" / "bin"
+    new_bin.mkdir(parents=True)
+    (new_bin / "sdr-trunk.bat").write_text("")
+    (image / "sdr-trunk-windows-x86_64-v1.1.0-plus.zip").write_text("")
+    old = str(image / "sdr-trunk-windows-x86_64-vunknown" / "bin" / "sdr-trunk.bat")
+    assert editmode.find_bat(old, [], watchdog.System()) == str(new_bin / "sdr-trunk.bat")
+
+
 def test_quiet_while_sdrtrunk_has_its_window(tmp_path):
     import json
     status = tmp_path / "watchdog-status.json"

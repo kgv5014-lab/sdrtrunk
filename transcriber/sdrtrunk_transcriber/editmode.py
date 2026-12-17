@@ -17,13 +17,18 @@ from pathlib import Path
 from . import watchdog
 
 
-def find_bat(configured: str, found) -> str:
-    if configured.strip():
-        return configured.strip()
+def find_bat(configured: str, found, system=None) -> str:
+    """The configured sdr-trunk.bat, else the running copy's, else (when an update renamed the SDRTrunk
+    folder, e.g. ...-vunknown to ...-v1.1.0-plus) the one in the folder that replaced the configured one."""
+    configured = configured.strip()
+    if configured and os.path.exists(configured):
+        return configured
     for _, _, java in found:
         bat = ntpath.join(ntpath.dirname(ntpath.normpath(java)), "sdr-trunk.bat")
         if os.path.exists(bat):
             return bat
+    if configured:
+        return watchdog.moved_image_bat(system or watchdog.System(), configured) or configured
     return ""
 
 
@@ -37,7 +42,7 @@ def main():
     config = load_config(args.config if args.config.exists() else None)
     system = watchdog.System()
     found = system.sdrtrunk_processes() or []
-    bat = find_bat(config.watchdog.sdrtrunk, found)
+    bat = find_bat(config.watchdog.sdrtrunk, found, system)
     if not bat:
         print("Can't tell where SDRTrunk is. Set [watchdog] sdrtrunk in config.toml to its sdr-trunk.bat.")
         return

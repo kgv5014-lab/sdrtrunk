@@ -387,7 +387,7 @@ incident, or its first call is taken off the map by hand. Removed incidents show
 
 The history is brought up to date every minute, looking only at the incidents that changed since then, and
 at every incident once an hour. If a call was ever put in two incidents, the one with more calls stands for
-it in the history.
+it in the history (the older one if both have as many calls), and that row is not written again each minute.
 
 ### Helicopters from ADS-B
 

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sdrtrunk_transcriber.config import Config
+from sdrtrunk_transcriber.db import Database
 from sdrtrunk_transcriber.history import HistoryKeeper, to_csv
 from sdrtrunk_transcriber.incidents import dismissal
 from sdrtrunk_transcriber.server import create_app
@@ -280,3 +281,51 @@ def test_two_incidents_starting_with_the_same_call_are_not_written_over_each_min
     assert db.history_entry(fire)["incident_id"] == db.incident_of_call(fire + 1)
     assert keeper.sync(full=True)["saved"] == 0
     assert keeper.sync(full=True)["saved"] == 0
+
+
+def test_shared_first_calls_leave_only_the_changed_incident_to_write_each_minute(tmp_path):
+    """The shape of a long-running call log: some first calls are each in two incidents, some of those
+    two the same size. The history used to rewrite one row of every such pair on every sync, every
+    minute. Once settled, a minute's sync writes only the row of the incident that got a call, and the
+    hourly look at every incident writes nothing."""
+    db = Database(tmp_path / "calls.db")
+    start = 1_700_000_000
+
+    def new_call(t):
+        call_id = db.insert_call({"call_time": t, "received_at": t, "talkgroup": "1",
+                                  "talkgroup_label": "Fire Dispatch", "audio_path": "x.mp3"})
+        db.update_call(call_id, status="done", transcript="Engine 41 on location.")
+        return call_id
+
+    def new_incident(t, label):
+        return db.create_incident({"first_time": t, "last_time": t, "lat": 40.6, "lon": -75.3, "label": label})
+
+    def place(call_id, incident_id):
+        db.add_call_place({"call_id": call_id, "incident_id": incident_id, "kind": "address", "label": "x",
+                           "lat": 40.6, "lon": -75.3, "precision": "address"})
+
+    for n in range(6):
+        t = start + n * 600
+        first = new_call(t)
+        a, b = new_incident(t, f"{n} Main St"), new_incident(t, f"{n} Center St")
+        place(first, a)
+        place(first, b)
+        if n % 2:
+            place(new_call(t + 60), a)              # a pair of different sizes
+    busy = new_incident(start + 4000, "Route 22")
+    place(new_call(start + 4000), busy)
+    keeper = HistoryKeeper(db)
+    keeper.sync()
+
+    written = []
+    for minute in range(5):
+        t = start + 5000 + minute * 60
+        place(new_call(t), busy)
+        db.update_incident(busy, last_time=t)
+        before = db._conn.total_changes
+        keeper.sync()
+        written.append(db._conn.total_changes - before)
+    assert written == [1] * 5                       # the Route 22 row, nothing else
+    before = db._conn.total_changes
+    HistoryKeeper(db).sync()                        # a keeper's first sync looks at every incident
+    assert db._conn.total_changes == before

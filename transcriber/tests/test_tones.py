@@ -255,3 +255,56 @@ def test_learned_names_are_corrected_as_more_tone_outs_come_in(tmp_path):
     assert labels == {"Station 62": 5, "Fire 17": 4, "Station 20 Easton": 4}
     # Settled: nothing changes the next time
     assert finder.learn(now) == []
+
+
+def test_the_learner_reads_only_new_calls_and_learns_the_same_as_reading_them_all(tmp_path, monkeypatch):
+    from sdrtrunk_transcriber.db import Database
+    from sdrtrunk_transcriber.tones import LEARN_BEFORE_S, LEARN_EVERY_S, ToneFinder
+
+    def setup(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        config = Config()
+        config.base_dir = folder
+        (folder / "paging_tones.csv").write_bytes(b"tone_a,tone_b,name\r\n")
+        return config, Database(folder / "calls.db")
+
+    # The same calls go into two call logs: one learner keeps its calls between runs, the other is new
+    # each run and reads every call.
+    (config, db), (full_config, full_db) = setup("kept"), setup("full")
+    finder = ToneFinder(config, db)
+    reads = []
+    real = db.transcripts_between
+    monkeypatch.setattr(db, "transcripts_between", lambda a, b: reads.append(b - a) or real(a, b))
+    now = time.time() - 86400
+    texts = ["EMS 27, respond for a fall", "Ems 27 for chest pain", "Station 13 respond", "EMS 27 Medic 2781",
+             "Fire 54 respond", "EMS 27 respond", "EMS 27 for a sick person"]
+    late = []
+    for step, text in enumerate(texts * 3):
+        now += LEARN_EVERY_S
+        for d in (db, full_db):
+            d.insert_page({"page_time": now - 200, "received_at": int(now), "tone_a": 2468.8, "tone_b": 656.2,
+                           "tone_a_seconds": 1.0, "channel": "Countywide"})
+            log_call(d, now - 202, "10000", "Countywide", 20.0, text if step % 3 else "")
+            log_call(d, now - 190, "1203", "County Police", 5.0, "Station 99")
+            # Logged now, transcribed a few runs later.
+            late.append(d.insert_call({"call_time": int(now - 180), "received_at": int(now), "talkgroup": "10000",
+                                       "talkgroup_label": "Countywide", "audio_path": "x.mp3"}))
+        if step % 4 == 3:
+            for d, call_id in ((db, late[-6]), (full_db, late[-5])):
+                d.update_call(call_id, status="done", duration_s=8.0, transcript="EMS 27 committed")
+        if step == 5:
+            # A transcript fixed by hand, and one sent back to Whisper.
+            for d in (db, full_db):
+                d.update_call(1, transcript="EMS 27, respond for a fall")
+                d.update_call(4, status="queued", transcript=None)
+        start = full_db.pages_between(0, now)[0]["page_time"] - LEARN_BEFORE_S
+        assert finder._transcripts(start, now, {"Countywide"}) == [
+            c for c in full_db.transcripts_between(start, now) if c["talkgroup_label"] == "Countywide"]
+        # Learning from the kept calls finds what a fresh look at every call finds.
+        assert finder.learn(now) == ToneFinder(full_config, full_db).learn(now)
+        assert [p["label"] for p in db.pages(limit=100)] == [p["label"] for p in full_db.pages(limit=100)]
+        assert config.tones_path.read_text() == full_config.tones_path.read_text()
+    assert "EMS 27" in config.tones_path.read_text()
+    # After the first look, each run read only the minutes since the one before, but for the hourly full look.
+    assert len([r for r in reads[1:] if r > LEARN_EVERY_S]) == 1

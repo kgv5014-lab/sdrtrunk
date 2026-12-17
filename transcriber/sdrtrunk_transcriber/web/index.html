@@ -282,7 +282,8 @@ async function tick() {
 }));
 $('more').addEventListener('click', () => load(true));
 tick();
-setInterval(tick, 5000);
+const refreshEvery = window.whileSeen || setInterval;   // refreshes pause while the page is hidden (app-frame.js)
+refreshEvery(tick, 5000);
 </script>
 </body>
 </html>

@@ -1,4 +1,31 @@
 // Lets each page work inside the app's tabs (app.html). Loaded in <head> of every page by webapp.dress.
+
+// Pages refresh on a timer only while someone can see them: not in a hidden browser tab, on a locked phone,
+// or behind another of the app's tabs. Shown again, a page that skipped a refresh does it once right away.
+// (Every open page asked the transcriber for its lists every few seconds, hidden or not.) Sound already
+// playing is left alone: a clip or the live stream keeps playing while the page is hidden.
+(function () {
+  var jobs = [];
+  function inFront() {
+    // Inside the app (app.html) every tab is an iframe kept open in the background; the one in front has "on".
+    var f = window.frameElement;
+    return !f || !f.parentNode || f.parentNode.id !== 'frames' || f.classList.contains('on');
+  }
+  function seen() { return !document.hidden && inFront(); }
+  function shown() {
+    if (!seen()) return;
+    jobs.forEach(function (job) { if (job.missed) { job.missed = false; job.fn(); } });
+  }
+  window.pageSeen = seen;
+  window.pageShown = shown;       // app.html calls it when it brings this tab to the front
+  // Like setInterval(fn, ms), but fn is skipped while the page can't be seen.
+  window.whileSeen = function (fn, ms) {
+    var job = { fn: fn, missed: false };
+    jobs.push(job);
+    return setInterval(function () { if (seen()) fn(); else job.missed = true; }, ms);
+  };
+  document.addEventListener('visibilitychange', shown);
+})();
 (function () {
   // Page names that are tabs in the app. '' is the call log.
   var TABS = { '': 'calls', 'index.html': 'calls', 'map': 'map', 'listen': 'listen', 'aviation': 'aviation',

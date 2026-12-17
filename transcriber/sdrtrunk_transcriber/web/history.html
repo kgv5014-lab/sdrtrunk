@@ -412,7 +412,8 @@ if (window.matchMedia('(min-width: 901px)').matches) setTimeout(() => { map.inva
 
 typeChips();
 load();
-setInterval(load, 5 * 60 * 1000);
+const refreshEvery = window.whileSeen || setInterval;   // refreshes pause while the page is hidden (app-frame.js)
+refreshEvery(load, 5 * 60 * 1000);
 </script>
 </body>
 </html>

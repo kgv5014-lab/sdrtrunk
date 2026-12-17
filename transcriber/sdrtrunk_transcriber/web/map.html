@@ -928,6 +928,7 @@ async function showProgress(list) {
 }
 
 function playing() { return [...document.querySelectorAll('audio')].some(a => !a.paused); }
+const refreshEvery = window.whileSeen || setInterval;   // refreshes pause while the page is hidden (app-frame.js)
 
 // ---- editing a transcript, the same as on the call log page
 
@@ -1074,10 +1075,10 @@ map.on('popupclose', () => { if (needsReload) { needsReload = false; load(); } }
     if (m) showIncident(Number(m[1]));
   });
   loadFeed();
-  setInterval(loadFeed, 5000);
-  if (watchingAircraft) setInterval(loadAircraft, 5000);
-  if (watchingTraffic) setInterval(loadTraffic, 60000);
-  setInterval(async () => { await status(); if (!popupOpen && !playing() && !editing) await load(); }, 10000);
+  refreshEvery(loadFeed, 5000);
+  if (watchingAircraft) refreshEvery(loadAircraft, 5000);
+  if (watchingTraffic) refreshEvery(loadTraffic, 60000);
+  refreshEvery(async () => { await status(); if (!popupOpen && !playing() && !editing) await load(); }, 10000);
 })();
 $('range').value = stored('map.range', '21600');
 if (!$('range').value) $('range').value = '21600';
@@ -1280,7 +1281,7 @@ $('needs-open').onclick = () => {
 $('needs-close').onclick = () => { $('needs').hidden = true; needsBusy = false; };
 $('needs-range').value = String(stored('map.needsHours', 24));
 $('needs-range').onchange = () => { store('map.needsHours', Number($('needs-range').value)); loadNeeds(true); };
-if (!GUEST) { loadNeeds(); setInterval(() => { if (!playing()) loadNeeds(); }, 30000); }
+if (!GUEST) { loadNeeds(); refreshEvery(() => { if (!playing()) loadNeeds(); }, 30000); }
 
 // Opened from the phone alert: map?recap=12
 {

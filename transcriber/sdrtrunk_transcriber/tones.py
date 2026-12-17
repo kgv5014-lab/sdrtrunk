@@ -55,6 +55,9 @@ LEARN_AFTER_S = 90
 # The same tones again this soon (dispatch often tones out twice) are the same tone-out.
 SAME_PAGE_S = 120
 LEARN_EVERY_S = 300
+# The calls it reads are kept between runs: each run reads only calls new or written since the last
+# (Database.follow), and every call again this often, in case one changed some way that isn't noted.
+RELOAD_CALLS_S = 3600
 LEARNED_MARKS = ("# Learned", "# Relearned")
 # "Station 20", "Fire 54", "EMS 27", "Medic 27", "Rescue 71"; Whisper writes EMS as "E-M-S" or "MS".
 # "EMS, 49" too: Whisper puts commas between everything dispatch says.
@@ -298,6 +301,13 @@ class ToneFinder:
         self.path = config.tones_path
         self._learning = None
         self._learned_at = 0.0
+        # Transcribed calls from the last run on the tone-outs' channels, by id, for [_calls_from, _calls_to)
+        # (_transcripts).
+        self._calls_written = None
+        self._calls: dict[int, dict] = {}
+        self._calls_from = self._calls_to = None
+        self._calls_channels: set | None = None
+        self._calls_loaded_at = 0.0
 
     def wanted(self, call: dict) -> bool:
         if not self.settings.talkgroups:
@@ -361,6 +371,7 @@ class ToneFinder:
         pages = [p for p in self.db.pages_between(now - self.settings.learn_days * 86400, now - LEARN_AFTER_S)
                  if p["label"] is None or p["label"] in learned_names]
         if not pages:
+            self._forget_calls()
             return []
         # Tone pairs, each with its tone-outs: [[page, ...], ...].
         pairs: list[dict] = []
@@ -377,7 +388,8 @@ class ToneFinder:
         # By channel, oldest first, so each tone-out only looks at the calls around it (a month of calls
         # checked against every tone-out took over a minute, with the transcriber waiting).
         calls: dict[str, tuple[list[float], list[dict]]] = {}
-        for call in self.db.transcripts_between(pages[0]["page_time"] - LEARN_BEFORE_S, now):
+        channels = {p["channel"] for p in pages}
+        for call in self._transcripts(pages[0]["page_time"] - LEARN_BEFORE_S, now, channels):
             times, rows = calls.setdefault(call["talkgroup_label"] or call["talkgroup"], ([], []))
             times.append(call["call_time"])
             rows.append(call)
@@ -388,30 +400,70 @@ class ToneFinder:
             tone_a = sum(p["tone_a"] for p in pair["pages"]) / len(ids)
             tone_b = None if pair["tone_b"] is None else sum(p["tone_b"] for p in pair["pages"]) / len(ids)
             entry = self.tone_list.entry(tone_a, tone_b)
+            # Only tone-outs that are still unnamed are written (most were named on an earlier run).
+            unnamed = [p["id"] for p in pair["pages"] if p["label"] is None]
             if entry and entry not in self.tone_list.learned:
-                self.db.name_pages(ids, entry[2])      # logged before the name was on the list
+                self._name_pages(unnamed, entry[2])      # logged before the name was on the list
                 continue
             heard = [stations_heard(self._said_after(out[0], calls), stations) for out in pair["outs"]]
             picked = pick_name(heard, self.settings.learn_min_seen, self.settings.learn_share)
             if entry and (not picked or _number(picked[0]) == _number(entry[2])):
                 # Still the best name ("Fire 17" and "Station 17" are the same station), or nothing clearer
-                self.db.name_pages(ids, entry[2])
+                self._name_pages(unnamed, entry[2])
                 continue
             if not picked:
                 continue
             name, seen = picked
             if entry:
                 self._change_in_list(entry, name, seen, len(heard))
-                self.db.rename_pages(ids, entry[2], name)
+                self.db.rename_pages([p["id"] for p in pair["pages"] if p["label"] == entry[2]], entry[2], name)
                 log.info("Tone-out %s renamed from %s to %s (named after %d of %d tone-outs)",
                          describe(tone_a, tone_b), entry[2], name, seen, len(heard))
             else:
                 self._add_to_list(tone_a, tone_b, name, seen, len(heard))
                 log.info("Learned tone-out %s: %s (named after %d of %d tone-outs)", describe(tone_a, tone_b),
                          name, seen, len(heard))
-            self.db.name_pages(ids, name)
+            self._name_pages(unnamed, name)
             added.append((round(tone_a, 1), None if tone_b is None else round(tone_b, 1), name))
         return added
+
+    def _name_pages(self, page_ids: list[int], label: str):
+        if page_ids:
+            self.db.name_pages(page_ids, label)
+
+    def _forget_calls(self):
+        """Nothing to learn from: the kept calls go, and so do the ids written meanwhile (read afresh next time)."""
+        if self._calls_written is not None:
+            self._calls_written.take()
+        self._calls, self._calls_from = {}, None
+
+    def _transcripts(self, start: float, end: float, channels: set) -> list[dict]:
+        """db.transcripts_between(start, end) on these channels, oldest first, from the calls kept since the
+        last run: only calls logged since then, and calls written since (transcribed late, fixed by hand),
+        are read. Only the tone-outs' channels are kept, so the calls held between runs stay few."""
+        if self._calls_written is None:
+            self._calls_written = self.db.follow("calls")
+        written, everything = self._calls_written.take()
+
+        def wanted(call):
+            return start <= call["call_time"] < end and (call["talkgroup_label"] or call["talkgroup"]) in channels
+
+        if (everything or self._calls_from is None or start < self._calls_from or end < self._calls_to
+                or channels != self._calls_channels or end - self._calls_loaded_at >= RELOAD_CALLS_S):
+            self._calls = {c["id"]: c for c in self.db.transcripts_between(start, end) if wanted(c)}
+            self._calls_loaded_at = end
+        else:
+            new = self.db.transcripts_between(self._calls_to, end)
+            again = self.db.transcripts_of(written - {c["id"] for c in new}) if written else []
+            for call_id in written:
+                self._calls.pop(call_id, None)
+            for call in new + again:
+                if wanted(call):
+                    self._calls[call["id"]] = call
+            if start > self._calls_from:
+                self._calls = {i: c for i, c in self._calls.items() if c["call_time"] >= start}
+        self._calls_from, self._calls_to, self._calls_channels = start, end, set(channels)
+        return sorted(self._calls.values(), key=lambda c: (c["call_time"], c["id"]))
 
     def stations(self) -> set[int] | None:
         """The county's station numbers from codes.csv, or None to accept any."""

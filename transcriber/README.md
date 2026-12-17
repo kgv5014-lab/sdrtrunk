@@ -99,6 +99,11 @@ transcriber folder, run `update-sdrtrunk-plus.bat -TranscriberDir "D:\my-transcr
 Calls appear on <http://localhost:3000> a moment after they end. The page refreshes every five seconds,
 searches transcripts, and filters by talkgroup or radio ID.
 
+The pages refresh only while you can see them. In a browser tab in the background, on a locked phone, or
+behind another tab of the app, the call log, map, aviation, units and history pages stop asking for new
+calls, and catch up once as soon as they are shown again. Sound keeps playing: a call you started, and the
+Listen stream (with the call it is playing on the lock screen), go on while the page is hidden.
+
 ## Using whisper.cpp instead
 
 1. Download a Windows release of whisper.cpp (the CUDA or Vulkan build) and a model such as
@@ -248,7 +253,8 @@ Settings are under `[speakers]` in config.toml.
 Open `/app` (for example `http://localhost:3000/app`, or your Tailscale address followed by `/app`) for
 everything in one place: Map, Calls, Listen, Aviation, History and Summaries as tabs, in a dark look.
 A Settings tab shows up once a settings page exists. Tabs stay open in the background, so live audio
-keeps playing while you look at the map. On an iPhone, open it in Safari, tap Share, then
+keeps playing while you look at the map; the tabs you are not looking at don't refresh until you open them
+again. On an iPhone, open it in Safari, tap Share, then
 **Add to Home Screen**; it then opens full screen with its own icon. The friends' link opens the same
 app with only Map, Calls and Listen. The old addresses (`/map`, `/listen` and so on) still work.
 
@@ -380,6 +386,10 @@ The history is kept in its own table in `calls.db` (`incident_history`). Rebuild
 refills the recent incidents, but not the history: rows are matched by each incident's first call, so a rebuild
 updates them instead of adding them twice. A row only goes away when its calls are joined into another
 incident, or its first call is taken off the map by hand. Removed incidents show with **Show removed**.
+
+The history is brought up to date every minute, looking only at the incidents that changed since then, and
+at every incident once an hour. If a call was ever put in two incidents, the one with more calls stands for
+it in the history (the older one if both have as many calls), and that row is not written again each minute.
 
 ### Helicopters from ADS-B
 
@@ -811,6 +821,10 @@ different station after a pair's tones, the line is changed in place with a "# R
 note, and its tone-outs get the new name. "Fire 17" and "Station 17" are the same station, so that never
 counts as a change. Lines you typed yourself are never changed: to keep a name of your own on a learned
 line, delete the "# Learned" note above it.
+
+The transcriber keeps the calls it read for this between runs, and each run reads only the calls that came in
+or were changed since the one before (a call transcribed late, a transcript fixed by hand), with a full read
+once an hour. The names it picks are the same as reading every call each time.
 
 ## 12-hour summaries
 

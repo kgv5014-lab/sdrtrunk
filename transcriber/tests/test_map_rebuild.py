@@ -279,6 +279,69 @@ def test_an_older_call_log_gets_the_narrower_search_trigger(tmp_path):
     assert fts_segments(path) == index
 
 
+def test_the_search_index_is_written_only_when_the_text_changes(tmp_path):
+    from test_shutdown import log_calls
+    path = tmp_path / "calls.db"
+    db = Database(path)
+    ids = log_calls(db, 10)
+    db.close()
+    index = fts_segments(path)
+
+    db = Database(path)
+    for call_id in ids:
+        # Status, speaker, aviation and map updates, and the same text written again.
+        db.update_call(call_id, status="done", error=None, speaker_kind="dispatch", air=None)
+        db.set_map_status(call_id, "placed")
+        call = db.get_call(call_id)
+        db.update_call(call_id, transcript=call["transcript"], talkgroup_label=call["talkgroup_label"],
+                       talker_alias=call["talker_alias"], corrected_at=int(time.time()))
+    db.close()
+    assert fts_segments(path) == index          # not one call re-indexed
+
+    db = Database(path)
+    db.update_call(ids[3], transcript="Truck 12 on location")
+    db.update_call(ids[4], talker_alias="BATT CHIEF")
+    db.close()
+    assert fts_segments(path) != index
+    db = Database(path)
+    assert [c["id"] for c in db.search("Truck")] == [ids[3]]
+    assert db.search("Engine 3") == []
+    assert [c["id"] for c in db.search("Engine 5")] == [ids[5]]
+    assert [c["id"] for c in db.search("CHIEF")] == [ids[4]]
+    db.close()
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO calls_fts(calls_fts, rank) VALUES ('integrity-check', 1)")    # raises if not
+    conn.close()
+
+
+def test_a_call_log_with_the_trigger_of_t11_gets_the_same_text_check(tmp_path):
+    from test_shutdown import log_calls
+    path = tmp_path / "calls.db"
+    db = Database(path)
+    ids = log_calls(db, 3)
+    db.close()
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "DROP TRIGGER calls_au; "
+        "CREATE TRIGGER calls_au AFTER UPDATE OF transcript, talkgroup_label, talker_alias ON calls BEGIN "
+        "INSERT INTO calls_fts(calls_fts, rowid, transcript, talkgroup_label, talker_alias) "
+        "VALUES ('delete', old.id, old.transcript, old.talkgroup_label, old.talker_alias); "
+        "INSERT INTO calls_fts(rowid, transcript, talkgroup_label, talker_alias) "
+        "VALUES (new.id, new.transcript, new.talkgroup_label, new.talker_alias); END;")
+    conn.close()
+
+    Database(path).close()
+    conn = sqlite3.connect(path)
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'calls_au'").fetchone()[0]
+    conn.close()
+    assert "WHEN old.transcript IS NOT new.transcript" in sql
+    index = fts_segments(path)
+    db = Database(path)
+    db.update_call(ids[0], transcript="Engine 0 on location")
+    db.close()
+    assert fts_segments(path) == index
+
+
 def test_an_update_to_the_map_rebuilds_only_the_recent_calls_once(tmp_path, gaz):
     worker = make_worker(tmp_path, gaz)
     db = worker.db

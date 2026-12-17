@@ -371,6 +371,7 @@ class ToneFinder:
         pages = [p for p in self.db.pages_between(now - self.settings.learn_days * 86400, now - LEARN_AFTER_S)
                  if p["label"] is None or p["label"] in learned_names]
         if not pages:
+            self._forget_calls()
             return []
         # Tone pairs, each with its tone-outs: [[page, ...], ...].
         pairs: list[dict] = []
@@ -429,6 +430,12 @@ class ToneFinder:
     def _name_pages(self, page_ids: list[int], label: str):
         if page_ids:
             self.db.name_pages(page_ids, label)
+
+    def _forget_calls(self):
+        """Nothing to learn from: the kept calls go, and so do the ids written meanwhile (read afresh next time)."""
+        if self._calls_written is not None:
+            self._calls_written.take()
+        self._calls, self._calls_from = {}, None
 
     def _transcripts(self, start: float, end: float, channels: set) -> list[dict]:
         """db.transcripts_between(start, end) on these channels, oldest first, from the calls kept since the

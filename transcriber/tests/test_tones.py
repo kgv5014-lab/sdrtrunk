@@ -308,3 +308,23 @@ def test_the_learner_reads_only_new_calls_and_learns_the_same_as_reading_them_al
     assert "EMS 27" in config.tones_path.read_text()
     # After the first look, each run read only the minutes since the one before, but for the hourly full look.
     assert len([r for r in reads[1:] if r > LEARN_EVERY_S]) == 1
+
+
+def test_the_learner_lets_go_of_its_calls_when_there_is_nothing_to_learn(tmp_path):
+    from sdrtrunk_transcriber.db import Database
+    from sdrtrunk_transcriber.tones import ToneFinder
+    config = Config()
+    config.base_dir = tmp_path
+    db = Database(tmp_path / "calls.db")
+    now = time.time()
+    db.insert_page({"page_time": now - 600, "received_at": int(now), "tone_a": 2468.8, "tone_b": 656.2,
+                    "tone_a_seconds": 1.0, "channel": "Countywide"})
+    log_call(db, now - 602, "10000", "Countywide", 20.0, "EMS 27 respond")
+    finder = ToneFinder(config, db)
+    finder.learn(now)
+    assert finder._calls
+    # A month later the tone-out is out of the window: the calls are let go, and ids written since too.
+    later = now + 40 * 86400
+    log_call(db, later - 60, "10000", "Countywide", 20.0, "Engine 2 respond")
+    assert finder.learn(later) == []
+    assert finder._calls == {} and finder._calls_written.take() == (set(), False)

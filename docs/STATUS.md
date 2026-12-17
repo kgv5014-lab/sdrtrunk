@@ -52,6 +52,12 @@ folder by itself. Follow-up T15.
 
 - T15 (2026-12-16): SDRTrunk's version is `1.1.0-plus` instead of `unknown`; the next update renames its folder to
   `sdr-trunk-windows-x86_64-v1.1.0-plus` (the watchdog, the tray and edit-mode.bat follow it).
+- T5 (2026-12-17): Whisper's 600-character hint list gives place names, codes, corrections, learned hints and
+  vocabulary each a share (today no place names reach Whisper); one `Call N hints ...` line per call in
+  transcriber.log, which now rotates at 2.6 MB. vocabulary.txt gets about 190 characters when the list is full,
+  last lines first.
+- T6 (2026-12-17): incident history and the tone-name learner read only what changed; the ~90 history rows rewritten
+  every minute stop; the search index skips same-text saves; web pages stop refreshing while hidden.
 
 ## Fixed 2026-12-15 (T10)
 
@@ -60,8 +66,8 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master + T12 round 1, 28470365, 2026-12-16, SDRTrunk and the transcriber stopped): 780 tests,
-  780 passed, 0 failed, 96 s. With the live system running expect about 5 minutes (40-50 minutes when the PC is
+- **Transcriber** (master + T5 + T6, 9c5bb8c2, 2026-12-17, live system running, BelowNormal): 803 tests,
+  803 passed, 0 failed, 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
 - **Java** (S1, master's Java at b7e81957, 2026-12-16, SDRTrunk and the transcriber stopped): `gradlew.bat test

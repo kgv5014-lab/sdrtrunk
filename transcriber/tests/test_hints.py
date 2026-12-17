@@ -187,7 +187,8 @@ def test_a_list_that_fits_is_the_same_as_before_even_past_a_share():
     held = share_out(**lists)
     assert len(", ".join(held.terms)) < 600
     assert held.terms == prompt_terms(*lists.values())
-    assert held.terms[5] == "Brindle Pike" and "brindle pike" not in held.terms
+    # The corrections' "brindle pike" is gone, so "Fixword 1" is right before the vocabulary's spelling.
+    assert held.terms[held.terms.index("Fixword 1") + 1] == "Brindle Pike" and "brindle pike" not in held.terms
     assert held.kept == held.offered
 
 
@@ -235,6 +236,25 @@ def test_one_short_log_line_per_call(caplog):
     with caplog.at_level(logging.DEBUG, logger="sdrtrunk_transcriber.hints"):
         held.log(528001)
     assert "Aster 24 Lane" in caplog.records[-1].getMessage()
+
+
+def test_the_service_logs_one_hint_line_per_county_call(tmp_path, caplog):
+    # Through the worker, as the live service builds each call's hint list: one line for a county call
+    # with an id, none for an air call (its own short list) and none for a call without an id.
+    config = Config()
+    config.base_dir = tmp_path
+    (tmp_path / "vocabulary.txt").write_text("Tac 1\nNorco Ops 1\n", encoding="utf-8")
+    worker = TranscriptionWorker(config, Database(tmp_path / "calls.db"), None, CodeBook(None))
+    assert worker.is_air({"talkgroup": "9102", "talkgroup_label": "ABE Tower"})
+    with caplog.at_level(logging.INFO, logger="sdrtrunk_transcriber.hints"):
+        terms = worker.prompt_terms("TG 11002", None, call={"id": 7, "talkgroup": "11002", "call_time": NOW})
+        worker.prompt_terms(None, None, call={"id": 8, "talkgroup": "9102", "talkgroup_label": "ABE Tower",
+                                              "call_time": NOW})
+        worker.prompt_terms("TG 11002", None, call={"talkgroup": "11002", "call_time": NOW})
+        worker.prompt_terms("TG 11002", None)
+    lines = [r.getMessage() for r in caplog.records
+             if r.name == "sdrtrunk_transcriber.hints" and r.levelno == logging.INFO]
+    assert lines == [f"Call 7 hints {len(', '.join(terms))}: vocab 2"]
 
 
 def test_a_term_cut_from_vocabulary_still_comes_from_its_own_list():

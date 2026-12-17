@@ -9,6 +9,10 @@ the ones each talkgroup names most.
 
 Nothing here is written to a file. The log is read on its own read-only connection, so it works the
 same in the service and in compare.py, which asks for the hints a call would have had at its time.
+
+share_out() puts the whole hint list together (places, codes, corrections, these learned hints and the
+user's vocabulary), giving each kind its own share of the room Whisper reads, and says per call what
+the list held.
 """
 
 import logging
@@ -17,6 +21,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 from .config import HintsConfig
@@ -32,6 +37,27 @@ UNIT_WORDS = {"engine", "medic", "ladder", "truck", "tanker", "rescue", "squad",
 SPELLED = {"qrs": "QRS"}
 # Live hints come from at most this many incidents, the newest first.
 MAX_INCIDENTS = 4
+
+# The kinds of hint, in prompt order. Each list is least important first, and the prompt's end is
+# weighed most by Whisper, so the user's own vocabulary comes last.
+KINDS = ("places", "codes", "corrections", "learned", "vocabulary")
+# Characters of the hint list Whisper reads (worker.PROMPT_LIMIT: about 224 tokens).
+PROMPT_CHARS = 600
+# Each kind's share of those 600 characters, counting the ", " after each term. A kind keeps its share
+# whatever the others hold; room a kind leaves unused goes to the others, so lists that fit together are
+# never cut. Before the shares the list was only cut from the front, so a long list near the end pushed
+# every place name out.
+# Chosen from the live lists of 2026-12-17 (sizes only): places offered 21-25 terms, about 385 characters
+# ([places] prompt_chars 400); codes marked prompt 15 terms, 104; corrections 21 terms, 160, growing with
+# every edit on the call log page; learned hints up to 160 ([hints] prompt_chars); vocabulary 36 terms,
+# 439. About 1,250 characters in all, so the front-cut list held no place name, 0-2 codes and, with 8
+# learned hints in it, 7 of 21 corrections: the vocabulary alone filled three quarters of it. On the same
+# lists these shares give 7-12 street names, 8 codes, 8-10 corrections, the learned hints and 23-29 of the
+# 36 vocabulary terms (some vocabulary terms are also codes or corrections, and its last ones are short).
+# Vocabulary gets the largest share because the user wrote it; places come next, as street names are the
+# error most of the fixing work is for. Starting values, to be checked on the frozen reference set
+# (docs/plans/E2-accuracy.md, A5).
+SHARES = {"places": 160, "codes": 60, "corrections": 80, "learned": 110, "vocabulary": 190}
 
 
 def place_names(label: str | None) -> list[str]:
@@ -67,6 +93,66 @@ def fit(terms: list[str], chars: int) -> list[str]:
         picked.append(term)
         used += len(term) + 2
     return picked
+
+
+@dataclass
+class HintList:
+    """What one call's hint list holds: the terms in prompt order, and per kind how many terms were kept
+    out of how many offered."""
+    terms: list[str]
+    kept: dict[str, int]
+    offered: dict[str, int]
+
+    def summary(self) -> str:
+        """Short, for the log: "560 chars: places 8 of 23, codes 8 of 15, corrections 10 of 21,
+        learned 6, vocabulary 15 of 36". A kind with nothing cut shows one number."""
+        parts = [f"{kind} {self.kept[kind]}" + (f" of {self.offered[kind]}" if self.kept[kind] < self.offered[kind]
+                                                 else "") for kind in KINDS]
+        return f"{len(', '.join(self.terms))} chars: " + ", ".join(parts)
+
+    def log(self, call_id) -> None:
+        """One line per call; the terms themselves only at DEBUG."""
+        log.info("Call %s hint list %s", call_id, self.summary())
+        log.debug("Call %s hint list: %s", call_id, ", ".join(self.terms))
+
+
+def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
+              limit: int = PROMPT_CHARS) -> HintList:
+    """The hint list for one call, at most limit characters once joined with ", ". Each list is least
+    important first. Each kind gets its share (SHARES, scaled to limit), taken from the end of its list;
+    room left over then goes to the kinds still waiting, from the prompt's end backwards (vocabulary
+    first, places last), as the list was filled before the shares."""
+    lists = {"places": list(places), "codes": list(codes), "corrections": list(corrections),
+             "learned": list(learned), "vocabulary": list(vocabulary)}
+    # A term in two lists (a learned street that is also a big road) is kept where it is weighed most.
+    last = {}
+    for kind in KINDS:
+        for index, term in enumerate(lists[kind]):
+            last[term.lower()] = (kind, index)
+    lists = {kind: [t for i, t in enumerate(terms) if last[t.lower()] == (kind, i)] for kind, terms in lists.items()}
+    taken = dict.fromkeys(KINDS, 0)
+
+    def take(kind: str, chars: int) -> int:
+        """Takes terms from the end of a kind's list while they fit in chars; the characters used."""
+        terms, spent = lists[kind], 0
+        while taken[kind] < len(terms):
+            cost = len(terms[-1 - taken[kind]]) + 2
+            if spent + cost > chars:
+                break
+            spent += cost
+            taken[kind] += 1
+        return spent
+
+    # The last term has no ", " after it.
+    room = limit + 2
+    total = sum(SHARES.values())
+    used = 0
+    for kind in KINDS:
+        used += take(kind, min(SHARES[kind] * limit // total, room - used))
+    for kind in reversed(KINDS):
+        used += take(kind, room - used)
+    terms = [t for kind in KINDS for t in lists[kind][len(lists[kind]) - taken[kind]:]]
+    return HintList(terms, taken, {kind: len(lists[kind]) for kind in KINDS})
 
 
 class LearnedHints:

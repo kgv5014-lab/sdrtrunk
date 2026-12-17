@@ -1,9 +1,11 @@
-"""Whisper hints learned from the call log."""
+"""Whisper hints learned from the call log, and the hint list's shares."""
+
+import logging
 
 from sdrtrunk_transcriber.codes import CodeBook
 from sdrtrunk_transcriber.config import Config, HintsConfig
 from sdrtrunk_transcriber.db import Database
-from sdrtrunk_transcriber.hints import LearnedHints, fit, place_names, unit_names
+from sdrtrunk_transcriber.hints import LearnedHints, fit, place_names, share_out, unit_names
 from sdrtrunk_transcriber.worker import TranscriptionWorker, prompt_terms
 
 NOW = 1_800_000_000
@@ -115,3 +117,103 @@ def test_prompt_keeps_vocabulary_and_drops_duplicates(tmp_path):
     terms = worker.prompt_terms("TG 11002", None, call={"talkgroup": "11002", "call_time": NOW})
     assert terms[-4:] == ["Medic 2081", "Northampton Street", "Tac 1", "Norco Ops 1"]
     assert worker.prompt_terms("TG 11002", None)[-2:] == ["Tac 1", "Norco Ops 1"]
+
+
+# The hint list's shares (share_out). All lists are invented: streets "Aster 1 Lane", codes "10-1",
+# corrections "Fixword 1", units "Engine 101", vocabulary "Tac 1".
+def streets(n):
+    return [f"Aster {i} Lane" for i in range(n)]
+
+
+def codes(n):
+    return [f"10-{i}" for i in range(n)]
+
+
+def fixes(n):
+    return [f"Fixword {i}" for i in range(n)]
+
+
+def units(n):
+    return [f"Engine {100 + i}" for i in range(n)]
+
+
+def vocabulary(n):
+    return [f"Tac {i}" for i in range(n)]
+
+
+def places_in(terms):
+    return [t for t in terms if t.startswith("Aster ")]
+
+
+def test_place_names_keep_their_share_when_the_other_kinds_are_large():
+    lists = dict(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
+                 vocabulary=vocabulary(120))
+    # Before the shares: cut from the front only, so not one street reached Whisper.
+    assert places_in(prompt_terms(*lists.values())) == []
+
+    held = share_out(**lists)
+    assert len(", ".join(held.terms)) <= 600
+    # 160 of 600 characters: 10 streets of 13 characters plus ", ", the most important (the end) kept.
+    assert held.kept["places"] == 10
+    assert places_in(held.terms) == streets(25)[-10:]
+    for kind in ("codes", "corrections", "learned", "vocabulary"):
+        assert 0 < held.kept[kind] < held.offered[kind]
+    # The end of each list is what is kept: the most used codes and corrections, the user's last terms.
+    assert held.terms[-1] == "Tac 119" and "Fixword 59" in held.terms and "10-39" in held.terms
+
+    # However much the others grow, the streets keep the same share.
+    bigger = share_out(**{**lists, "codes": codes(400), "corrections": fixes(900), "vocabulary": vocabulary(2000)})
+    assert places_in(bigger.terms) == places_in(held.terms)
+
+
+def test_nothing_is_cut_when_the_lists_fit():
+    # Normal sizes, about 330 characters in all: the list is the same as before the shares.
+    lists = dict(places=streets(8), codes=codes(10), corrections=fixes(5), learned=units(4), vocabulary=vocabulary(6))
+    held = share_out(**lists)
+    assert held.terms == prompt_terms(*lists.values()) == [t for terms in lists.values() for t in terms]
+    assert held.kept == held.offered == {"places": 8, "codes": 10, "corrections": 5, "learned": 4, "vocabulary": 6}
+    assert " of " not in held.summary()
+
+
+def test_room_a_kind_leaves_goes_to_the_others():
+    # Only streets: they fill the whole list, as before.
+    alone = share_out(places=streets(60))
+    assert alone.terms == prompt_terms(streets(60)) and alone.kept["places"] == 40
+    # Few codes and no vocabulary: the room they leave goes to the corrections, which come later in the
+    # list (6 in their own share, 30 more), and the streets keep their 10.
+    held = share_out(places=streets(60), codes=codes(3), corrections=fixes(60))
+    assert (held.kept["places"], held.kept["codes"], held.kept["corrections"]) == (10, 3, 36)
+    assert len(", ".join(held.terms)) == 598
+    # Few corrections too: the streets get the rest.
+    held = share_out(places=streets(60), codes=codes(3), corrections=fixes(3))
+    assert (held.kept["places"], held.kept["codes"], held.kept["corrections"]) == (36, 3, 3)
+
+
+def test_a_term_in_two_lists_is_kept_in_the_later_one():
+    held = share_out(places=["Main Street", "Oak Lane"], learned=["main street"], vocabulary=["Tac 1"])
+    assert held.terms == ["Oak Lane", "main street", "Tac 1"]
+    assert held.offered["places"] == 1
+
+
+def test_a_smaller_limit_scales_the_shares():
+    held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), vocabulary=vocabulary(120), limit=300)
+    assert len(", ".join(held.terms)) <= 300
+    assert held.kept["places"] == 80 // 15
+
+
+def test_one_short_log_line_per_call(caplog):
+    held = share_out(places=streets(25), codes=codes(3), corrections=fixes(60), learned=units(2),
+                     vocabulary=vocabulary(120))
+    with caplog.at_level(logging.INFO, logger="sdrtrunk_transcriber.hints"):
+        held.log(528001)
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 1
+    assert lines[0] == (f"Call 528001 hint list {len(', '.join(held.terms))} chars: places 10 of 25, codes 3, "
+                        f"corrections {held.kept['corrections']} of 60, learned 2, "
+                        f"vocabulary {held.kept['vocabulary']} of 120")
+    # The terms themselves only at DEBUG.
+    assert "Aster" not in lines[0]
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="sdrtrunk_transcriber.hints"):
+        held.log(528001)
+    assert "Aster 24 Lane" in caplog.records[-1].getMessage()

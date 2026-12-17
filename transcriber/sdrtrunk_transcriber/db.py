@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS incident_history (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS incident_history_time ON incident_history(first_time);
+-- The rows of incidents that changed (HistoryKeeper.sync looks only at those).
+CREATE INDEX IF NOT EXISTS incident_history_incident ON incident_history(incident_id);
 
 CREATE TABLE IF NOT EXISTS call_places (
     id INTEGER PRIMARY KEY,
@@ -301,10 +303,37 @@ PAGE_FIELDS = (
 )
 
 
+class Changes:
+    """The ids written since a reader last looked (Database.follow), so it can redo only those. Starts
+    with "everything", so a reader's first look is a full one."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._ids: set[int] = set()
+        self._everything = True
+
+    def add(self, ids):
+        with self._lock:
+            self._ids.update(i for i in ids if i is not None)
+
+    def add_everything(self):
+        with self._lock:
+            self._everything = True
+
+    def take(self) -> tuple[set[int], bool]:
+        """The ids written since the last take, and whether everything may have changed."""
+        with self._lock:
+            ids, everything = self._ids, self._everything
+            self._ids, self._everything = set(), False
+        return ids, everything
+
+
 class Database:
     def __init__(self, path: Path):
         self.path = path
         self._lock = threading.Lock()
+        # Readers that redo only what changed (tone names, incident history): kind -> their Changes.
+        self._followers: dict[str, list[Changes]] = {}
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -405,6 +434,30 @@ class Database:
         with self._lock:
             self._conn.close()
 
+    def follow(self, kind: str) -> Changes:
+        """Starts noting the ids written of one kind, for a reader that redoes only what changed:
+        "calls" (a call's row: logged, transcribed, fixed), "incidents" (an incident, which calls are in it,
+        or its summary) and "map_calls" (a call's places or map status). Only writes through this object
+        are noted; a reader still looks at everything now and then."""
+        changes = Changes()
+        with self._lock:
+            self._followers.setdefault(kind, []).append(changes)
+        return changes
+
+    def _changed(self, kind: str, ids=None):
+        """Called with the lock held, after a write. ids None: anything of this kind may have changed."""
+        for changes in self._followers.get(kind, ()):
+            if ids is None:
+                changes.add_everything()
+            else:
+                changes.add(ids)
+
+    def _incidents_of(self, call_id: int) -> list[int]:
+        """With the lock held: the incidents a call is in now."""
+        return [row[0] for row in self._conn.execute(
+            "SELECT DISTINCT incident_id FROM call_places WHERE call_id = ? AND incident_id IS NOT NULL",
+            (call_id,))]
+
     def insert_call(self, call: dict) -> int:
         columns = ", ".join(CALL_FIELDS)
         marks = ", ".join("?" for _ in CALL_FIELDS)
@@ -414,6 +467,7 @@ class Database:
                 [call.get(name) for name in CALL_FIELDS],
             )
             self._conn.commit()
+            self._changed("calls", (cur.lastrowid,))
             return cur.lastrowid
 
     def update_call(self, call_id: int, **values):
@@ -423,6 +477,7 @@ class Database:
                 f"UPDATE calls SET {assignments} WHERE id = ?", [*values.values(), call_id]
             )
             self._conn.commit()
+            self._changed("calls", (call_id,))
 
     def get_call(self, call_id: int) -> dict | None:
         with self._lock:
@@ -607,6 +662,19 @@ class Database:
                 "WHERE call_time >= ? AND call_time < ? AND status = 'done' AND transcript IS NOT NULL "
                 "ORDER BY call_time", (start, end)).fetchall()]
 
+    def transcripts_of(self, call_ids) -> list[dict]:
+        """transcripts_between's rows for these calls, those that are transcribed."""
+        ids = sorted(call_ids)
+        found = []
+        with self._lock:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                found += [dict(row) for row in self._conn.execute(
+                    "SELECT id, call_time, duration_s, talkgroup, talkgroup_label, transcript FROM calls "
+                    f"WHERE id IN ({', '.join('?' for _ in chunk)}) AND status = 'done' AND transcript IS NOT NULL",
+                    chunk).fetchall()]
+        return found
+
     def transcripts_since(self, since: float) -> list[dict]:
         """Transcribed calls from `since` on, for the Settings page's list of codes not in codes.csv."""
         with self._lock:
@@ -637,6 +705,7 @@ class Database:
             # Not an indexed column, so the search index is left alone (FTS_SCHEMA).
             self._conn.execute("UPDATE calls SET map_status = ? WHERE id = ?", (status, call_id))
             self._conn.commit()
+            self._changed("map_calls", (call_id,))
 
     def add_call_place(self, place: dict) -> int:
         names = ("call_id", "incident_id", "kind", "heard", "label", "lat", "lon", "precision")
@@ -645,6 +714,8 @@ class Database:
                 f"INSERT INTO call_places ({', '.join(names)}) VALUES ({', '.join('?' for _ in names)})",
                 [place.get(n) for n in names])
             self._conn.commit()
+            self._changed("incidents", (place.get("incident_id"),))
+            self._changed("map_calls", (place.get("call_id"),))
             return cur.lastrowid
 
     def nearby_incidents(self, since: int, until: int) -> list[dict]:
@@ -662,6 +733,7 @@ class Database:
                 f"INSERT INTO incidents ({', '.join(names)}) VALUES ({', '.join('?' for _ in names)})",
                 [incident.get(n) for n in names])
             self._conn.commit()
+            self._changed("incidents", (cur.lastrowid,))
             return cur.lastrowid
 
     def update_incident(self, incident_id: int, **values):
@@ -670,6 +742,7 @@ class Database:
             cur = self._conn.execute(f"UPDATE incidents SET {assignments} WHERE id = ?",
                                      [*values.values(), incident_id])
             self._conn.commit()
+            self._changed("incidents", (incident_id,))
             return cur.rowcount
 
     def incidents(self, since: int | None = None, until: int | None = None, hidden: bool = False,
@@ -753,6 +826,7 @@ class Database:
     def move_call_places(self, call_id: int, incident_id: int | None, place: dict | None = None):
         """Puts a call in another incident (None: off the map). Adds place for a call that had none."""
         with self._lock:
+            before = self._incidents_of(call_id) if self._followers.get("incidents") else []
             if incident_id is None:
                 self._conn.execute("DELETE FROM call_places WHERE call_id = ?", (call_id,))
             else:
@@ -764,11 +838,14 @@ class Database:
                     self._conn.execute(f"INSERT INTO call_places ({', '.join(names)}) VALUES "
                                        f"({', '.join('?' for _ in names)})", [values.get(n) for n in names])
             self._conn.commit()
+            self._changed("incidents", [*before, incident_id])
+            self._changed("map_calls", (call_id,))
 
     def delete_incident(self, incident_id: int):
         with self._lock:
             self._conn.execute("DELETE FROM incidents WHERE id = ?", (incident_id,))
             self._conn.commit()
+            self._changed("incidents", (incident_id,))
 
     def map_edit(self, call_id: int) -> dict | None:
         with self._lock:
@@ -818,8 +895,11 @@ class Database:
     def forget_call_places(self, call_id: int):
         """Drops what the map noted for a call, before it is placed again by hand."""
         with self._lock:
+            before = self._incidents_of(call_id) if self._followers.get("incidents") else []
             self._conn.execute("DELETE FROM call_places WHERE call_id = ?", (call_id,))
             self._conn.commit()
+            self._changed("incidents", before)
+            self._changed("map_calls", (call_id,))
 
     def incident_precisions(self, incident_id: int) -> list[str]:
         with self._lock:
@@ -870,16 +950,35 @@ class Database:
             self._conn.execute("DELETE FROM incident_updates WHERE incident_id NOT IN (SELECT id FROM incidents)")
             self._conn.execute(f"PRAGMA user_version = {MAP_VERSION}")
             self._conn.commit()
+            self._changed("incidents")
+            self._changed("map_calls")
         return since
 
     # ---- incident history (history.py)
 
-    def incident_snapshots(self) -> list[dict]:
-        """Every incident on the map with its call ids, first call first, for copying into the history."""
+    def incident_snapshots(self, incident_ids=None, holding=None) -> list[dict]:
+        """Every incident on the map with its call ids, first call first, for copying into the history.
+        With incident_ids or holding (call ids): only those incidents, and the ones holding those calls."""
+        sql = ("SELECT i.*, GROUP_CONCAT(p.call_id) AS call_ids FROM incidents i "
+               "JOIN call_places p ON p.incident_id = i.id")
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT i.*, GROUP_CONCAT(p.call_id) AS call_ids FROM incidents i "
-                "JOIN call_places p ON p.incident_id = i.id GROUP BY i.id").fetchall()
+            if incident_ids is None and holding is None:
+                rows = self._conn.execute(sql + " GROUP BY i.id").fetchall()
+            else:
+                wanted = set(incident_ids or ())
+                calls = sorted(holding or ())
+                for start in range(0, len(calls), 500):
+                    chunk = calls[start:start + 500]
+                    wanted.update(row[0] for row in self._conn.execute(
+                        f"SELECT DISTINCT incident_id FROM call_places WHERE incident_id IS NOT NULL "
+                        f"AND call_id IN ({', '.join('?' for _ in chunk)})", chunk))
+                wanted.discard(None)
+                ids = sorted(wanted)
+                rows = []
+                for start in range(0, len(ids), 500):
+                    chunk = ids[start:start + 500]
+                    rows += self._conn.execute(
+                        f"{sql} WHERE i.id IN ({', '.join('?' for _ in chunk)}) GROUP BY i.id", chunk).fetchall()
         snapshots = []
         for row in rows:
             snapshot = dict(row)
@@ -897,9 +996,20 @@ class Database:
                     f"WHERE id IN ({', '.join('?' for _ in chunk)})", chunk).fetchall()]
         return found
 
-    def history_index(self) -> dict[int, dict]:
+    def history_index(self, first_call_ids=None, incident_ids=None) -> dict[int, dict]:
+        """History rows by first call: all, or only those of these first calls and these incidents."""
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM incident_history").fetchall()
+            if first_call_ids is None and incident_ids is None:
+                rows = self._conn.execute("SELECT * FROM incident_history").fetchall()
+            else:
+                rows = []
+                for column, ids in (("first_call_id", first_call_ids), ("incident_id", incident_ids)):
+                    ids = sorted(i for i in (ids or ()) if i is not None)
+                    for start in range(0, len(ids), 500):
+                        chunk = ids[start:start + 500]
+                        rows += self._conn.execute(
+                            f"SELECT * FROM incident_history WHERE {column} IN ({', '.join('?' for _ in chunk)})",
+                            chunk).fetchall()
         return {row["first_call_id"]: dict(row) for row in rows}
 
     HISTORY_FIELDS = ("first_call_id", "incident_id", "first_time", "last_time", "lat", "lon", "label", "type",
@@ -992,6 +1102,8 @@ class Database:
                 f"VALUES ({', '.join('?' for _ in self.SUMMARY_FIELDS)})",
                 [summary.get(n) for n in self.SUMMARY_FIELDS])
             self._conn.commit()
+            if summary.get("kind") == "incident":
+                self._changed("incidents", (summary.get("ref_id"),))
 
     def get_summary(self, kind: str, ref_id: int) -> dict | None:
         with self._lock:
@@ -1018,6 +1130,8 @@ class Database:
             if kind == "incident":
                 self._conn.execute("DELETE FROM incident_updates WHERE incident_id = ?", (ref_id,))
             self._conn.commit()
+            if kind == "incident":
+                self._changed("incidents", (ref_id,))
 
     def add_incident_update(self, update: dict):
         with self._lock:

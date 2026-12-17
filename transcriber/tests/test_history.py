@@ -14,7 +14,7 @@ from sdrtrunk_transcriber.history import HistoryKeeper, to_csv
 from sdrtrunk_transcriber.incidents import dismissal
 from sdrtrunk_transcriber.server import create_app
 
-from test_grouping import call, make_worker
+from test_grouping import T, call, make_worker
 from test_incidents import GEO, Radio, gaz  # noqa: F401  (gaz is a fixture)
 from test_service import CALL, make_mp3, post, sdrtrunk_body
 
@@ -191,3 +191,92 @@ def test_outcome_is_kept_in_history_and_csv(tmp_path, gaz):
         worker.process(call_id)
     keeper.sync()
     assert {r["first_call_id"]: r["outcome"] for r in worker.db.history()}[ems] == "transported"
+
+
+def history_table(db):
+    return {r["first_call_id"]: {k: v for k, v in r.items() if k != "updated_at"} for r in db.history(hidden=True)}
+
+
+def full_sync_changes_nothing(db):
+    """A keeper that compares every incident finds nothing left to write: the one that compared only the
+    changed incidents got the same result."""
+    before = history_table(db)
+    assert HistoryKeeper(db).sync(full=True) == {"saved": 0, "gone": 0, "detached": 0}
+    assert history_table(db) == before
+
+
+def test_syncing_only_what_changed_gives_the_same_history_as_syncing_everything(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    keeper = HistoryKeeper(db)
+    fire, ems = two_incidents(worker)
+    keeper.sync()                                   # the first one compares everything
+    full_sync_changes_nothing(db)
+
+    def step():
+        keeper.sync()
+        full_sync_changes_nothing(db)
+
+    crash = call(worker, "Respond Route 22 at Freemansburg Ave for an MVA, two vehicles.", 900)
+    step()
+    call(worker, "Medic 49 on location, Main and Center.", 960)       # joins the EMS incident
+    step()
+    fire_incident, ems_incident = db.incident_of_call(fire), db.incident_of_call(ems)
+    db.update_incident(ems_incident, hidden=1)
+    step()
+    db.update_incident(ems_incident, hidden=0, label="Main St & Center St, Nazareth")
+    step()
+    db.store_summary({"kind": "incident", "ref_id": fire_incident, "basis": "x", "summary": "Fire.",
+                      "tags": "", "status": "cleared", "outcome": "fire out", "made_at": int(time.time())})
+    step()
+    worker.split_call(fire + 1)
+    step()
+    worker.move_call(fire + 1, fire_incident)
+    step()
+    worker.merge(db.incident_of_call(crash), ems_incident)
+    step()
+    worker.remove_call(ems)                         # the merged incident now starts with a later call
+    step()
+    worker.not_an_incident(fire)
+    step()
+    db.clear_map(T + 600)                           # a rebuild from part way
+    step()
+    for call_id in db.calls_to_map():
+        worker.process(call_id)
+    step()
+    assert {r["first_call_id"] for r in db.history()}
+
+
+def test_a_sync_with_nothing_written_reads_nothing(tmp_path, gaz, monkeypatch):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    two_incidents(worker)
+    keeper = HistoryKeeper(db)
+    keeper.sync()
+    reads = []
+    for name in ("incident_snapshots", "history_index", "summaries"):
+        real = getattr(db, name)
+        monkeypatch.setattr(db, name, lambda *a, _real=real, _name=name, **k: reads.append((_name, a, k)) or _real(*a, **k))
+    assert keeper.sync() == {"saved": 0, "gone": 0, "detached": 0}
+    assert reads == []
+    # One new call: only the incident it joined is read, never the whole history.
+    joined = call(worker, "Medic 49 on location, Main and Center.", 600)
+    assert keeper.sync()["saved"] == 1
+    assert reads and all(a or k for _, a, k in reads)
+    assert joined in {c for r in db.history() for c in map(int, r["call_ids"].split(","))}
+
+
+def test_two_incidents_starting_with_the_same_call_are_not_written_over_each_minute(tmp_path, gaz):
+    worker = make_worker(tmp_path, gaz)
+    db = worker.db
+    fire, ems = two_incidents(worker)
+    # A call that ended up in two incidents (left by an earlier version): both start with it.
+    other = db.create_incident({"first_time": T, "last_time": T, "lat": 40.7, "lon": -75.3, "label": "Somewhere"})
+    db.add_call_place({"call_id": fire, "incident_id": other, "kind": "address", "label": "Somewhere",
+                       "lat": 40.7, "lon": -75.3, "precision": "address"})
+    keeper = HistoryKeeper(db)
+    assert keeper.sync(full=True)["saved"] == 2
+    # The fire with two calls stands for that first call, and stays so.
+    assert db.history_entry(fire)["incident_id"] == db.incident_of_call(fire + 1)
+    assert keeper.sync(full=True)["saved"] == 0
+    assert keeper.sync(full=True)["saved"] == 0

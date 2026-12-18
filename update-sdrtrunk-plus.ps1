@@ -15,6 +15,10 @@
 #    data, ab-samples, blank-samples and .venv folders. Python packages are updated only when the
 #    requirements files differ from the ones in the transcriber folder, or when the last package update
 #    failed (update-packages-pending.txt next to this folder is there until pip works).
+# 5. Starts everything again once, the way the tray icon's "Open the windows when I'm signed in" asks: with
+#    windows (start-everything.bat) when it is ticked, with no windows (the boot task) when it is not. Without
+#    the boot task it starts nothing, as before. Then it makes sure the tray icon runs, swapped for the new
+#    tray.ps1. Both start as the signed-in user, not as admin. See tools\update\update-restart.ps1.
 #
 # Gradle's output goes to update-log.txt next to this folder. While it builds, a line shows the time so far,
 # a bar based on how long the last build took (kept in update-build-time.txt) and what Gradle is doing.
@@ -127,11 +131,38 @@ function Start-BootTask {
 function Stop-Update($text) {
     Write-Host ''
     Write-Host $text -ForegroundColor Red
-    if ($bootTask) {
+    if ($script:allClosed -and (Get-Command Complete-Update -ErrorAction SilentlyContinue)) {
+        Restart-AfterUpdate 'Stopped' $false
+    } elseif ($bootTask) {
         if (Start-BootTask) { Write-Host 'Everything is starting again in the background.' -ForegroundColor Yellow }
         else { Write-Host 'Restart the PC to start everything again.' -ForegroundColor Yellow }
     }
     exit 1
+}
+# Set once SDRTrunk and the transcriber are all closed. From then on every end of the update starts
+# everything again with Restart-AfterUpdate; before that, nothing was closed, so only the boot task is started.
+$script:allClosed = $false
+
+# Starts everything again once and makes sure the tray icon runs (tools\update\update-restart.ps1).
+# Ending: 'Done', 'NothingToDo' or 'Stopped'. ReplaceTray: swap the running tray icon for the new tray.ps1.
+function Restart-AfterUpdate([string]$Ending, [bool]$ReplaceTray) {
+    try {
+        $mode = Get-StartMode -BootTask ([bool]$bootTask) -TranscriberDir $TranscriberDir
+        $lines = Complete-Update -Ending $Ending -Mode $mode -TranscriberDir $TranscriberDir -TaskName $bootTaskName `
+            -UpdatingFlag $updatingFlag -ReplaceTray $ReplaceTray
+        foreach ($line in @($lines)) {
+            if ($line.Color) { Write-Host $line.Text -ForegroundColor $line.Color } else { Write-Host $line.Text }
+        }
+    } catch {
+        Write-Host "   Something went wrong while starting everything again. ($($_.Exception.Message))" -ForegroundColor Yellow
+        if ($bootTask) {
+            if (Start-BootTask) { Write-Host 'Everything is starting again in the background.' -ForegroundColor Yellow }
+            else { Write-Host 'Restart the PC to start everything again.' -ForegroundColor Yellow }
+        } else {
+            Write-Host 'Start SDRTrunk and the transcriber again with your usual batch file.' -ForegroundColor Yellow
+        }
+        Write-Host "   If the dot by the clock is missing, double-click start-tray.bat in $TranscriberDir" -ForegroundColor Yellow
+    }
 }
 
 function Get-RunningPrograms {
@@ -147,6 +178,10 @@ function Get-RunningPrograms {
 $decisionScript = Join-Path $repo 'tools\update\update-decision.ps1'
 if (-not (Test-Path $decisionScript)) { Stop-Update "Missing $decisionScript. Nothing was changed." }
 . $decisionScript
+# Get-StartMode, Complete-Update and the rest of the start after the update.
+$restartScript = Join-Path $repo 'tools\update\update-restart.ps1'
+if (-not (Test-Path $restartScript)) { Stop-Update "Missing $restartScript. Nothing was changed." }
+. $restartScript
 
 Write-Host 'SDRTrunk Plus updater' -ForegroundColor Green
 Note "SDRTrunk code:      $repo"
@@ -175,6 +210,7 @@ while ($running = @(Get-RunningPrograms)) {
     }
 }
 Note 'All closed.'
+$script:allClosed = $true
 
 Step 'Getting the code (commits on this PC, plus any new ones on GitHub)'
 Push-Location $repo
@@ -202,10 +238,7 @@ if ($plan.State -eq 'UpToDate') {
     if ($answer -notmatch '^[yY]') {
         Write-Host ''
         Write-Host 'Nothing to do.' -ForegroundColor Green
-        if ($bootTask) {
-            if (Start-BootTask) { Write-Host 'Everything is starting again in the background.' -ForegroundColor Green }
-            else { Write-Host 'Restart the PC to start everything again.' -ForegroundColor Yellow }
-        }
+        Restart-AfterUpdate 'NothingToDo' $false
         exit 0
     }
 } elseif ($plan.State -eq 'Behind') {
@@ -277,35 +310,8 @@ if ($packagesChanged) {
 }
 Pop-Location
 
-# The tray icon keeps running its old copy of tray.ps1: swap it for the new one. explorer.exe starts it
-# as the signed-in user, not as admin like this window.
-$trayScript = Join-Path $TranscriberDir 'start-tray.bat'
-try {
-    $oldTray = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
-        Where-Object { $_.CommandLine -like '*tray.ps1*' })
-    if ($oldTray.Count -gt 0 -and (Test-Path $trayScript)) {
-        Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" |
-            Where-Object { $_.CommandLine -like '*pc_speakers*' } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        $oldTray | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Sleep -Seconds 1
-        Start-Process explorer.exe "`"$trayScript`""
-        Note 'Restarted the tray icon so its menu is up to date'
-    }
-} catch {
-    Write-Host '   Could not restart the tray icon. Right-click it, Close this icon, then run start-tray.bat.' -ForegroundColor Yellow
-}
-
 Write-Host ''
 Write-Host (Get-DoneText -Installed $installed -New $new) -ForegroundColor Green
-if ($bootTask) {
-    # boot-on.bat is in use: start everything again the same way, with no windows.
-    if (Start-BootTask) {
-        Write-Host 'Everything is starting again in the background (no windows), as at boot.' -ForegroundColor Green
-        Write-Host 'The tray icon by the clock turns green when it is all running (a minute or two).' -ForegroundColor Green
-    } else {
-        Write-Host 'Restart the PC to start everything again in the background.' -ForegroundColor Green
-    }
-} else {
-    Write-Host 'Start SDRTrunk and the transcriber again with your usual batch file.' -ForegroundColor Green
-}
+# Everything starts once, with windows or not as the tray icon's setting asks. The tray icon keeps running
+# its old copy of tray.ps1 until it is swapped for the new one here.
+Restart-AfterUpdate 'Done' $true

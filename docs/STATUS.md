@@ -51,7 +51,9 @@ SDRTrunk's folder is now `build\image\sdr-trunk-windows-x86_64-vunknown`: upstre
 version from a `v*` git tag and this checkout has none, so the version is `unknown`. The watchdog found the new
 folder by itself. Follow-up T15.
 
-## Merged, not yet deployed
+## Deployed 2026-12-17 21:32 (master 1fcde9b5)
+
+The user ran `update-sdrtrunk-plus.bat` at 21:31; `update-installed-commit.txt` records 1fcde9b5. Live since then:
 
 - T15 (2026-12-16): SDRTrunk's version is `1.1.0-plus` instead of `unknown`; the next update renames its folder to
   `sdr-trunk-windows-x86_64-v1.1.0-plus` (the watchdog, the tray and edit-mode.bat follow it).
@@ -65,6 +67,22 @@ folder by itself. Follow-up T15.
   bit-identical output; whole channelizer 1.43x faster on a quiet PC, 2.05% -> 1.43% of a core per tuner (8.2% -> 5.7%
   for 4 tuners). A few seconds on the old loop after start while a background warm-up prepares it. Way back:
   `SDR_TRUNK_OPTS=-Dsdrtrunk.channelizer.filter=java`.
+
+Checked at 21:40: the watchdog (no windows, boot task) reports Ollama, the transcriber and SDRTrunk ok; SDRTrunk runs
+from `sdr-trunk-windows-x86_64-v1.1.0-plus`; each channelizer logged the vector filter, and the warm-up switched to it
+within a second of start.
+
+Before the update, on 2026-12-17 SDRTrunk was killed at about 15:11 (its log stops mid-run, no shutdown, no crash
+report) and the watchdog about a minute later (its log stops between checks 3 and 4): nothing ran from 15:12 to
+21:32. Same silent watchdog stop on 2026-12-16 at 16:41. Cause unknown (no crash, no Windows event).
+
+The tray icon has not been running since 2026-12-16 (only tray start in Windows' PowerShell log: 2026-12-16 16:40).
+The no-windows start (boot task) runs in session 0 and cannot show it; the updater only replaces a tray that is
+running; so only signing in, `start-tray.bat` or `start-everything.bat` bring it back.
+
+## Merged, not yet deployed
+
+Nothing.
 
 ## Fixed 2026-12-15 (T10)
 

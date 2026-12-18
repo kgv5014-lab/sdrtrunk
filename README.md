@@ -54,9 +54,10 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   a tagged release build would stop at its version check.
 * SDRTrunk Plus: faster channelizer. The channelizer (the step that splits each tuner's signal into channels) now
   does its main sum with the CPU's wide vector instructions (the Java Vector API) instead of the plain Java loop, on
-  any CPU with 256-bit vectors (AVX2) or wider. It gives exactly the same output, bit for bit, and takes roughly half
-  the CPU time for that step (first rough measurement), so each tuner uses less CPU and there is more room before
-  samples are dropped. Nothing to set up, no calibration, and startup is unchanged. SDRTrunk's log
+  any CPU with 256-bit vectors (AVX2) or wider. It gives exactly the same output, bit for bit, and uses less CPU. Measured on
+  an i5-7600K at 2.4 MSPS (96 channels), with the PC quiet: the main sum takes about half the time (1.9 times
+  faster), and the whole channelizer step about 30% less (1.4 times faster), from about 2.0% to 1.4% of one CPU core
+  per tuner, or from 8.2% to 5.7% for four tuners. That leaves more room before samples are dropped. Nothing to set up, no calibration, and startup is unchanged. SDRTrunk's log
   (`sdrtrunk_app.log`) says which one each tuner uses, in a line starting `Polyphase channelizer filter:`.
   For the first few seconds after SDRTrunk starts (longer when the PC is busy), the tuners still use the old loop while Java prepares the
   vector version in the background at low priority (the vector version is slow until then); then they switch to it,

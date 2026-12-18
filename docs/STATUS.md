@@ -34,6 +34,9 @@ points: the watchdog's PowerShell check costs about 14% of a core around the clo
 dongles at once on busy days (cause to be measured: paging, CPU contention); Whisper is already set up right for
 the Pascal cards; a full Rust/C++ port is not worth it. Proposed tasks T1-T7 are on the board.
 
+T7 (Rust channelizer kernel through FFM) stopped 2026-12-17: on a quiet PC it was 1.09x the Java Vector API
+version at the live size, below the 1.3x bar; branch `worktree-wf_919cf47b-2f5-1` kept for reference, not merged.
+
 ## Deployed 2026-12-16 20:33 (master 7a9857da)
 
 The user ran `update-sdrtrunk-plus.bat` with everything stopped; `update-installed-commit.txt` now records
@@ -58,6 +61,10 @@ folder by itself. Follow-up T15.
   last lines first.
 - T6 (2026-12-17): incident history and the tone-name learner read only what changed; the ~90 history rows rewritten
   every minute stop; the search index skips same-text saves; web pages stop refreshing while hidden.
+- T16 (2026-12-17): the channelizer's main sum uses the Java Vector API by default (256-bit vectors, SIMD setting on),
+  bit-identical output; whole channelizer 1.43x faster on a quiet PC, 2.05% -> 1.43% of a core per tuner (8.2% -> 5.7%
+  for 4 tuners). A few seconds on the old loop after start while a background warm-up prepares it. Way back:
+  `SDR_TRUNK_OPTS=-Dsdrtrunk.channelizer.filter=java`.
 
 ## Fixed 2026-12-15 (T10)
 
@@ -70,5 +77,6 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
   803 passed, 0 failed, 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
-- **Java** (S1, master's Java at b7e81957, 2026-12-16, SDRTrunk and the transcriber stopped): `gradlew.bat test
-  --no-daemon --max-workers=3`: 1845 tests in 351 classes, 0 failed, 20 skipped, 21.5 minutes including compiling.
+- **Java** (master + T16, 8bc30732, 2026-12-17, SDRTrunk not running, BelowNormal): `gradlew.bat test --no-daemon
+  --max-workers=3`: 1862 tests in 353 classes, 0 failed, 20 skipped, 5 min 15 s including compiling. Before: S1
+  (b7e81957, 2026-12-16) 1845 tests in 351 classes, 0 failed, 20 skipped, 21.5 minutes.

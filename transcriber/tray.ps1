@@ -1,21 +1,48 @@
-# The SDRTrunk Plus tray icon, started when you sign in (boot-on.bat adds it to Startup).
+# The SDRTrunk Plus tray icon, started when you sign in (boot-on.bat adds it to Startup), by start-tray.bat,
+# start-everything.bat and at the end of every update. It writes "[tray] Tray icon started" and "[tray] Tray
+# icon closed" to watchdog.log.
 #
 # The dot by the clock shows how the background programs are doing, from watchdog-status.json:
 #   green = all running, orange = starting, edit mode or updating, red = one stopped, grey = no watchdog.
 # Right-click it for the map, edit mode, the PC speakers, restart, stop all, start (each program, with
-# or without windows), update and the log.
+# its windows), update and the log.
 # While you are signed in the programs run with their windows: the first time this icon sees them running
-# with no windows (started at boot, or by the updater), it starts them again with windows. Untick
-# "Open the windows when I'm signed in" in the menu to leave them hidden.
+# with no windows (started at boot), it starts them again with windows. Untick "Open the windows when I'm
+# signed in" in the menu to leave them hidden. Only a status the watchdog wrote after this icon started
+# counts, so the last word of a watchdog the updater closed cannot start everything a second time.
 # It also plays the live calls on the PC speakers (sdrtrunk_transcriber.pc_speakers, no window).
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $here = $PSScriptRoot
+$logFile = Join-Path $here 'watchdog.log'
+
+# One line in watchdog.log, in the same form as sdrtrunk_transcriber.control's note(). Opened and closed each
+# time, sharing the file with the watchdog that writes it too. Never fails: when the file is busy it tries
+# a few times, then leaves the line out.
+function Write-TrayLog([string]$Message, [string]$Path = $logFile) {
+    $time = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $line = "$time,000 INFO [tray] $Message`r`n"
+    $bytes = [Text.Encoding]::UTF8.GetBytes($line)
+    for ($try = 0; $try -lt 3; $try++) {
+        try {
+            $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Append, [IO.FileAccess]::Write,
+                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+            return
+        } catch {
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 $created = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Local\SDRTrunkPlusTray', [ref]$created)
 if (-not $created) { exit }  # already running
+Write-TrayLog 'Tray icon started'
+# Status written before this moment is not looked at to open the windows (see Test-OpenWindows).
+$script:startedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 
 $python = Join-Path $here '.venv\Scripts\pythonw.exe'
 $statusFile = Join-Path $here 'watchdog-status.json'
@@ -130,13 +157,28 @@ function Update-Tray {
     Update-Speakers
 }
 
+# What Open-Windows does now: 'wait' (look again at the next status), 'done' (nothing to do, now or later
+# in this run) or 'start' (start everything again with windows). Busy: an update, edit mode or a Stop/Start
+# is going on. StartedAt: when this icon started (Unix seconds). A status older than that may come from a
+# watchdog that is gone (the updater closes it without a last word), so it is waited out. So is a status that
+# says updating: the watchdog that wrote it was paused for an update and then closed by the updater, which
+# starts everything itself; the next watchdog's own status (updating false) decides.
+function Test-OpenWindows($Status, [double]$StartedAt, [bool]$WantWindows, [bool]$Busy, [bool]$HavePython) {
+    if (-not $Status -or $Busy) { return 'wait' }
+    if ([double]$Status.time -lt $StartedAt) { return 'wait' }
+    if ($Status.updating) { return 'wait' }
+    if ($WantWindows -and $Status.background -and $HavePython) { return 'start' }
+    return 'done'
+}
+
 function Open-Windows {
     # Signed in (this icon only runs then) with everything running hidden: start it again with windows.
-    if ($script:windowsDone -or -not $script:status) { return }
-    if ((Test-Path $updatingFlag) -or (Test-Path $editFlag)) { return }
-    if ($script:job -and -not $script:job.HasExited) { return }
+    if ($script:windowsDone) { return }
+    $busy = (Test-Path $updatingFlag) -or (Test-Path $editFlag) -or ($script:job -and -not $script:job.HasExited)
+    $next = Test-OpenWindows $script:status $script:startedAt $script:wantWindows $busy (Test-Path $python)
+    if ($next -eq 'wait') { return }
     $script:windowsDone = $true
-    if ($script:wantWindows -and $script:status.background -and (Test-Path $python)) {
+    if ($next -eq 'start') {
         Start-Control @('start', 'everything', '--window') 'You are signed in: opening everything with its windows (about a minute)...'
     }
 }
@@ -306,4 +348,5 @@ $timer.Stop()
 $jobTimer.Stop()
 $tray.Dispose()
 Stop-AllSpeakers
+Write-TrayLog 'Tray icon closed'
 $mutex.ReleaseMutex()

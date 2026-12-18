@@ -80,6 +80,14 @@ fails, `update-packages-pending.txt` next to the code folder stays until it work
 If the build fails, the old SDRTrunk is put back and the build log is in `update-log.txt` next to the code
 folder. The previous SDRTrunk stays in `sdrtrunk-previous-image` until the next update. For a different
 transcriber folder, run `update-sdrtrunk-plus.bat -TranscriberDir "D:\my-transcriber"`.
+At the end (also when it stops after closing the programs, or finds nothing to do) it starts everything again once, the way the tray icon's
+**Open the windows when I'm signed in** says: ticked, with windows (start-everything.bat); unticked, with no
+windows (the boot task). If the windows do not come up within 15 seconds, it starts the boot task instead and
+says so in yellow; after an install the new tray icon then opens the windows (otherwise use **Start with windows**
+in its menu). Without boot-on.bat it starts nothing; start things with
+your usual batch file. Either
+way the update ends with the tray icon (the dot by the clock) running, as you, not as admin. If it is not there,
+the updater says so in yellow: double-click **start-tray.bat** in the transcriber folder.
 
 ## Point SDRTrunk at it
 
@@ -899,16 +907,20 @@ channels by itself, and tries a channel again every 30 seconds for 5 minutes if 
 Recording, streaming, the map, the phone pages and alerts all work as usual. It replaces autostart-on.bat
 (its shortcut is removed) and Ollama's own start at sign-in, which would use the wrong GPU.
 
-* **Tray icon:** when you sign in, a dot appears by the clock (start-tray.bat; drag it out of the "^"
-  overflow to keep it in view). Green: SDRTrunk, the Whisper transcriber and summaries (Ollama) are all
+* **Tray icon:** a dot by the clock (drag it out of the "^" overflow to keep it in view). It starts when you
+  sign in, with start-tray.bat, with start-everything.bat and at the end of every update. A start with no
+  windows (at boot, or from Task Scheduler) cannot show it by itself: that runs out of sight of your desktop.
+  If the dot is missing, double-click **start-tray.bat** in this folder. watchdog.log gets a `[tray]` line when
+  it starts and when you close it from its menu. Green: SDRTrunk, the Whisper transcriber and summaries (Ollama) are all
   running. Orange: starting, edit mode or updating. Red: one stopped (a pop-up says which; the watchdog
   restarts it). Grey: the watchdog isn't running. Hover for a summary; double-click opens the map.
   Right-click for: each program's state, Open the map, PC speakers (on/off), Open SDRTrunk window (edit
   mode), Restart everything, Stop all, Start with windows, Update everything (runs
   the updater), Show the log, and Close this icon.
 * **Windows while you're signed in:** when you sign in and everything is running with no windows (started
-  at boot, or by the updater), the tray icon starts it all again with its normal windows, about a minute
-  of radio traffic. Untick **Open the windows when I'm signed in** in its menu to leave things hidden.
+  at boot), the tray icon starts it all again with its normal windows, about a minute of radio traffic.
+  Untick **Open the windows when I'm signed in** in its menu to leave things hidden. The updater follows the
+  same setting, so after an update things start only once.
   Lock the PC rather than signing out: signing out closes the windows, and things stay stopped until
   the PC restarts or you sign in and use Start.
 * **Only one watchdog:** a second watchdog doesn't start a second copy of everything. One with windows
@@ -937,8 +949,9 @@ Recording, streaming, the map, the phone pages and alerts all work as usual. It 
   the program was doing whenever one call took over a minute, under STUCK), and SDRTrunk's own log (View > Application Log Files
   in edit mode). Task Manager shows the programs under Details.
 * **Updates:** run update-sdrtrunk-plus.bat (or Update everything in the tray menu). It pauses the
-  watchdog, asks to close the programs (type **C**: they have no windows), updates, then starts the boot
-  task again. Nothing restarts in the middle of the build.
+  watchdog, asks to close the programs (type **C**: they have no windows), updates, then starts everything
+  again once (with windows, or through the boot task when Open the windows when I'm signed in is unticked)
+  and the tray icon. Nothing restarts in the middle of the build.
 * **boot-off.bat** goes back to the normal way (run autostart-on.bat for start at sign-in).
 
 ### Auto sign-in instead

@@ -169,6 +169,8 @@ function Get-StartText([string]$Result, [string]$Ending, [string]$TranscriberDir
     $done = $Ending -eq 'Done'
     $good = if ($Ending -eq 'Stopped') { 'Yellow' } else { 'Green' }
     $dot = 'The tray icon by the clock turns green when it is all running (a minute or two).'
+    # Only a new tray icon (after an install) opens the windows by itself; a kept one has already decided.
+    $later = if ($done) { 'The tray icon opens the windows once it is running.' } else { "To get the windows, use Start with windows in the tray icon's menu." }
     switch ($Result) {
         'None' {
             if ($done) { return @(New-Line 'Start SDRTrunk and the transcriber again with your usual batch file.' 'Green') }
@@ -189,7 +191,7 @@ function Get-StartText([string]$Result, [string]$Ending, [string]$TranscriberDir
         'NotSeenFallback' {
             return @((New-Line 'start-everything.bat was started, but its watchdog did not show up in 15 seconds,' 'Yellow'),
                      (New-Line 'so everything is starting again in the background (no windows).' 'Yellow'),
-                     (New-Line 'The tray icon opens the windows once it is running.' 'Yellow'))
+                     (New-Line $later 'Yellow'))
         }
         'WindowsNotSeen' {
             return @((New-Line 'start-everything.bat was started, but its watchdog did not show up, and the boot task would not start.' 'Yellow'),
@@ -197,7 +199,7 @@ function Get-StartText([string]$Result, [string]$Ending, [string]$TranscriberDir
         }
         'HiddenFallback' {
             return @((New-Line 'Could not open the windows, so everything is starting again in the background (no windows).' 'Yellow'),
-                     (New-Line 'The tray icon opens the windows once it is running.' 'Yellow'))
+                     (New-Line $later 'Yellow'))
         }
         'Failed' {
             if ($done) { return @(New-Line 'Restart the PC to start everything again in the background.' 'Green') }

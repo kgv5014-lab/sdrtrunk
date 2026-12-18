@@ -5,7 +5,7 @@
 # The dot by the clock shows how the background programs are doing, from watchdog-status.json:
 #   green = all running, orange = starting, edit mode or updating, red = one stopped, grey = no watchdog.
 # Right-click it for the map, edit mode, the PC speakers, restart, stop all, start (each program, with
-# or without windows), update and the log.
+# its windows), update and the log.
 # While you are signed in the programs run with their windows: the first time this icon sees them running
 # with no windows (started at boot), it starts them again with windows. Untick "Open the windows when I'm
 # signed in" in the menu to leave them hidden. Only a status the watchdog wrote after this icon started

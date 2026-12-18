@@ -80,10 +80,11 @@ fails, `update-packages-pending.txt` next to the code folder stays until it work
 If the build fails, the old SDRTrunk is put back and the build log is in `update-log.txt` next to the code
 folder. The previous SDRTrunk stays in `sdrtrunk-previous-image` until the next update. For a different
 transcriber folder, run `update-sdrtrunk-plus.bat -TranscriberDir "D:\my-transcriber"`.
-At the end (also when it stops or finds nothing to do) it starts everything again once, the way the tray icon's
+At the end (also when it stops after closing the programs, or finds nothing to do) it starts everything again once, the way the tray icon's
 **Open the windows when I'm signed in** says: ticked, with windows (start-everything.bat); unticked, with no
 windows (the boot task). If the windows do not come up within 15 seconds, it starts the boot task instead and
-says so in yellow; the tray icon then opens the windows. Without boot-on.bat it starts nothing; start things with
+says so in yellow; after an install the new tray icon then opens the windows (otherwise use **Start with windows**
+in its menu). Without boot-on.bat it starts nothing; start things with
 your usual batch file. Either
 way the update ends with the tray icon (the dot by the clock) running, as you, not as admin. If it is not there,
 the updater says so in yellow: double-click **start-tray.bat** in the transcriber folder.
@@ -908,7 +909,7 @@ Recording, streaming, the map, the phone pages and alerts all work as usual. It 
   sign in, with start-tray.bat, with start-everything.bat and at the end of every update. A start with no
   windows (at boot, or from Task Scheduler) cannot show it by itself: that runs out of sight of your desktop.
   If the dot is missing, double-click **start-tray.bat** in this folder. watchdog.log gets a `[tray]` line when
-  it starts and when it is closed. Green: SDRTrunk, the Whisper transcriber and summaries (Ollama) are all
+  it starts and when you close it from its menu. Green: SDRTrunk, the Whisper transcriber and summaries (Ollama) are all
   running. Orange: starting, edit mode or updating. Red: one stopped (a pop-up says which; the watchdog
   restarts it). Grey: the watchdog isn't running. Hover for a summary; double-click opens the map.
   Right-click for: each program's state, Open the map, PC speakers (on/off), Open SDRTrunk window (edit

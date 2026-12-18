@@ -54,7 +54,7 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   a tagged release build would stop at its version check.
 * SDRTrunk Plus: one-click update. `update-sdrtrunk-plus.bat` builds SDRTrunk and installs the new transcriber
   files (see [Updating SDRTrunk and the transcriber](transcriber/README.md#updating-sdrtrunk-and-the-transcriber)).
-  It ends with everything started again once and the tray icon (the dot by the clock) running.
+  It ends with everything started again once (when boot-on.bat is in use) and the tray icon (the dot by the clock) running.
 * SDRTrunk Plus: faster channelizer. The channelizer (the step that splits each tuner's signal into channels) now
   does its main sum with the CPU's wide vector instructions (the Java Vector API) instead of the plain Java loop, on
   any CPU with 256-bit vectors (AVX2) or wider. It gives exactly the same output, bit for bit, and uses less CPU. Measured on

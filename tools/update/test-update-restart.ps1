@@ -47,6 +47,7 @@ function Reset-Fake {
         FlagAtLaunch = $null     # whether updating.flag was there when something was started
         Flag = $null
         Waited = 0
+        TrayDirs = New-Object System.Collections.ArrayList   # the folders tray icons were looked for in
     }
 }
 function Start-Unelevated([string]$Path) {
@@ -61,7 +62,10 @@ function Start-Unelevated([string]$Path) {
     return $true
 }
 function Test-DesktopRunning { return [bool]$script:fake.Desktop }
-function Get-TrayProcessIds { return @($script:fake.Trays) }
+function Get-TrayProcessIds([string]$TranscriberDir) {
+    [void]$script:fake.TrayDirs.Add($TranscriberDir)
+    return @($script:fake.Trays)
+}
 function Get-SpeakerProcessIds { return @($script:fake.Speakers) }
 function Test-WatchdogRunning { return [bool]$script:fake.Watchdog }
 function Stop-ProcessId([int]$Id) {
@@ -160,9 +164,19 @@ try {
 
     Reset-Fake; $script:fake.WatchdogAfter = -1
     $r = Start-AfterUpdate -Mode 'Windows' -TranscriberDir $d -TaskName $task -UpdatingFlag $flag
-    Check 'Windows, watchdog never shows -> WindowsNotSeen, no second start' (
-        $r -eq 'WindowsNotSeen' -and (Calls) -eq 'explorer start-everything.bat') "got $r, calls: $(Calls)"
-    Check 'Windows, watchdog never shows -> waits 15 seconds' ($script:fake.Waited -eq 15) "waited $($script:fake.Waited)"
+    Check 'Windows, watchdog never shows -> boot task after 15 s (NotSeenFallback), so things run' (
+        $r -eq 'NotSeenFallback' -and (Calls) -eq "explorer start-everything.bat | boot task $task") "got $r, calls: $(Calls)"
+    Check 'Windows, watchdog never shows -> waits 15 seconds before the boot task' ($script:fake.Waited -eq 15) "waited $($script:fake.Waited)"
+    Check 'Windows, watchdog never shows -> start-everything.bat not handed over a second time' (
+        ([regex]::Matches((Calls), 'start-everything')).Count -eq 1) "calls: $(Calls)"
+    Reset-Fake; $script:fake.WatchdogAfter = -1; $script:fake.BootOk = $false
+    $r = Start-AfterUpdate -Mode 'Windows' -TranscriberDir $d -TaskName $task -UpdatingFlag $flag
+    Check 'Windows, watchdog never shows, boot task refuses -> WindowsNotSeen' (
+        $r -eq 'WindowsNotSeen' -and (Calls) -eq "explorer start-everything.bat | boot task $task") "got $r, calls: $(Calls)"
+    Reset-Fake; $script:fake.WatchdogAfter = 15
+    $r = Start-AfterUpdate -Mode 'Windows' -TranscriberDir $d -TaskName $task -UpdatingFlag $flag
+    Check 'Windows, watchdog shows in the 15th second -> Windows, no boot task' (
+        $r -eq 'Windows' -and (Calls) -eq 'explorer start-everything.bat') "got $r, calls: $(Calls)"
 
     Reset-Fake; $script:fake.Desktop = $false
     $r = Start-AfterUpdate -Mode 'Windows' -TranscriberDir $d -TaskName $task -UpdatingFlag $flag
@@ -205,6 +219,57 @@ try {
     Check 'no desktop -> NoDesktop, nothing started' ($r -eq 'NoDesktop' -and $script:calls.Count -eq 0) "got $r"
     Reset-Fake; $script:fake.LaunchOk = $false
     Check 'explorer refuses -> LaunchFailed' ((Start-TrayIcon $d) -eq 'LaunchFailed')
+    Reset-Fake; $script:fake.Trays = @(11)
+    [void](Stop-TrayIcon $d); [void](Start-TrayIcon $d)
+    Check 'icons are looked for in the transcriber folder only' (
+        $script:fake.TrayDirs.Count -ge 2 -and @($script:fake.TrayDirs | Where-Object { $_ -ne $d }).Count -eq 0) "looked in: $($script:fake.TrayDirs -join ', ')"
+
+    # Which processes count as the tray icon: only start-tray.bat's own command line for this folder's tray.ps1.
+    Write-Host 'Which process is the tray icon'
+    $live = 'E:\SDR-Stuff\sdrtrunk-transcriber'
+    $liveTray = Join-Path $live 'tray.ps1'
+    $realLine = 'powershell  -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "E:\SDR-Stuff\sdrtrunk-transcriber\tray.ps1"'
+    Check 'start-tray.bat command line -> tray icon' (Test-TrayCommandLine $realLine $liveTray)
+    Check 'other letter case -> tray icon' (Test-TrayCommandLine $realLine.ToUpper() $liveTray)
+    Check 'no quotes, more after it -> tray icon' (Test-TrayCommandLine 'powershell.exe -File E:\SDR-Stuff\sdrtrunk-transcriber\tray.ps1 -x' $liveTray)
+    Check 'a -Command that only mentions tray.ps1 -> not the icon' (
+        -not (Test-TrayCommandLine 'pwsh -Command Start-Sleep 20 # reading transcriber\tray.ps1' $liveTray))
+    Check 'a -Command naming the full path -> not the icon' (
+        -not (Test-TrayCommandLine "powershell -Command Get-Content `"$liveTray`"" $liveTray))
+    Check 'another folder''s tray.ps1 -> not the icon' (
+        -not (Test-TrayCommandLine 'powershell -File "C:\elsewhere\sdrtrunk-transcriber\tray.ps1"' $liveTray))
+    Check 'tray.ps1.bak -> not the icon' (-not (Test-TrayCommandLine ($realLine -replace 'tray\.ps1', 'tray.ps1.bak') $liveTray))
+    Check 'no command line (no rights to read it) -> not the icon' (-not (Test-TrayCommandLine $null $liveTray))
+    # The real Get-TrayProcessIds, read from update-restart.ps1, with a stand-in process list.
+    $restartAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $here 'update-restart.ps1'), [ref]$null, [ref]$null)
+    $realGet = $restartAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-TrayProcessIds' }, $true).Extent.Text
+    $script:procs = @(
+        [pscustomobject]@{ Name = 'powershell.exe'; ProcessId = 101; CommandLine = $realLine },
+        [pscustomobject]@{ Name = 'pwsh.exe'; ProcessId = 102; CommandLine = "pwsh -NoProfile -File `"$liveTray`"" },
+        [pscustomobject]@{ Name = 'pwsh.exe'; ProcessId = 103; CommandLine = 'pwsh -Command Start-Sleep 20 # reading transcriber\tray.ps1' },
+        [pscustomobject]@{ Name = 'powershell.exe'; ProcessId = 104; CommandLine = 'powershell -Command "type transcriber\tray.ps1"' },
+        [pscustomobject]@{ Name = 'powershell.exe'; ProcessId = $PID; CommandLine = $realLine },
+        [pscustomobject]@{ Name = 'powershell.exe'; ProcessId = 105; CommandLine = 'powershell -File "C:\other\tray.ps1"' })
+    $script:cimFilter = $null
+    $ids = & {
+        function Get-CimInstance {
+            [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter)
+            $script:cimFilter = $Filter
+            $names = @([regex]::Matches($Filter, "Name='([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+            $script:procs | Where-Object { $names -contains $_.Name }
+        }
+        . ([scriptblock]::Create($realGet))
+        Get-TrayProcessIds $live
+    }
+    Check 'real lookup: only the powershell.exe running this folder''s tray.ps1 (not pwsh, not this window)' (
+        (@($ids) -join ',') -eq '101') "got: $(@($ids) -join ','), filter: $($script:cimFilter)"
+    Check 'real lookup asks Windows for powershell.exe only' ($script:cimFilter -eq "Name='powershell.exe'") "filter: $($script:cimFilter)"
+    $ids = & {
+        function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter) throw 'no WMI' }
+        . ([scriptblock]::Create($realGet))
+        Get-TrayProcessIds $live
+    }
+    Check 'real lookup, Windows will not list processes -> none, no error' (@($ids).Count -eq 0)
 
     $how = "To get it back, double-click start-tray.bat in $d"
     foreach ($bad in @('NotSeen', 'NoDesktop', 'LaunchFailed')) {
@@ -242,6 +307,10 @@ try {
         (& $t 'WindowsNotSeen' 'Done') -like '*double-click start-everything.bat in X' -and
         (Get-StartText -Result 'WindowsNotSeen' -Ending 'Done')[0].Color -eq 'Yellow')
     Check 'fallback -> yellow' ((Get-StartText -Result 'HiddenFallback' -Ending 'Done')[0].Color -eq 'Yellow')
+    $nf = @(Get-StartText -Result 'NotSeenFallback' -Ending 'Done' -TranscriberDir 'X')
+    Check 'not seen, boot task started -> all yellow, says it starts in the background' (
+        $nf.Count -eq 3 -and @($nf | Where-Object { $_.Color -ne 'Yellow' }).Count -eq 0 -and
+        ((Texts $nf) -join ' ') -like '*did not show up in 15 seconds*starting again in the background (no windows)*') "got: $((Texts $nf) -join ' | ')"
 
     # ---- Whole end of the update.
     Write-Host 'End of the update'
@@ -261,6 +330,13 @@ try {
     Check 'windows wanted, no icon before -> start-everything.bat, then start-tray.bat' (
         (Calls) -eq 'explorer start-everything.bat | explorer start-tray.bat') "calls: $(Calls)"
     Check 'windows wanted, no icon before -> Started line' ((Texts $lines)[-1] -eq '   Started the tray icon (the dot by the clock)')
+
+    Reset-Fake; $script:fake.WatchdogAfter = -1; $script:fake.EverythingStartsTray = $false
+    $lines = Complete-Update -Ending 'Done' -Mode 'Windows' -TranscriberDir $d -TaskName $task -UpdatingFlag $flag -ReplaceTray $true
+    Check 'windows wanted, nothing shows -> boot task, then the tray icon; things run at the end' (
+        (Calls) -eq "explorer start-everything.bat | boot task $task | explorer start-tray.bat" -and $script:fake.Watchdog -and
+        @($script:fake.Trays).Count -eq 1) "calls: $(Calls)"
+    Check 'windows wanted, nothing shows -> yellow lines say so' ($lines[0].Color -eq 'Yellow' -and $lines[0].Text -like '*did not show up*') "got: $((Texts $lines) -join ' | ')"
 
     $d = New-TranscriberDir 'end-hidden' -WindowsOff
     $flag = Join-Path $d 'updating.flag'
@@ -384,6 +460,17 @@ try {
     Check 'with windows already (updater started them) -> done' ((Test-OpenWindows $windowed $now $true $false $true) -eq 'done')
     Check 'hidden, windows not wanted -> done' ((Test-OpenWindows $hidden $now $false $false $true) -eq 'done')
     Check 'hidden, no Python -> done' ((Test-OpenWindows $hidden $now $true $false $false) -eq 'done')
+    # A tray icon started shortly before an update, kept on "Nothing to do" or Stop-Update: the boot watchdog's
+    # last status (written once updating.flag appeared, after the icon started) says updating. After the
+    # updater removed the flag and started everything with windows, that status must not start it again.
+    $paused = [pscustomobject]@{ time = $now + 20.4; background = $true; updating = $true }
+    Check 'paused for an update, flag still there -> wait' ((Test-OpenWindows $paused $now $true $true $true) -eq 'wait')
+    Check 'paused for an update, flag gone, status newer than the icon -> wait (no second start)' (
+        (Test-OpenWindows $paused $now $true $false $true) -eq 'wait')
+    Check 'then the new watchdog with windows -> done' ((Test-OpenWindows $windowed $now $true $false $true) -eq 'done')
+    $after = [pscustomobject]@{ time = $now + 40; background = $true; updating = $false }
+    Check 'then a hidden watchdog (boot task fallback), not updating -> start' ((Test-OpenWindows $after $now $true $false $true) -eq 'start')
+    Check 'status from an older watchdog with no updating field -> as before' ((Test-OpenWindows $hidden $now $true $false $true) -eq 'start')
 
     $trayText = Get-Content -Raw $trayPath
     $iExit = $trayText.IndexOf('if (-not $created) { exit }')

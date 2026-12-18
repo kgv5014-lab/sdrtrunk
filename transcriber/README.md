@@ -82,7 +82,9 @@ folder. The previous SDRTrunk stays in `sdrtrunk-previous-image` until the next 
 transcriber folder, run `update-sdrtrunk-plus.bat -TranscriberDir "D:\my-transcriber"`.
 At the end (also when it stops or finds nothing to do) it starts everything again once, the way the tray icon's
 **Open the windows when I'm signed in** says: ticked, with windows (start-everything.bat); unticked, with no
-windows (the boot task). Without boot-on.bat it starts nothing; start things with your usual batch file. Either
+windows (the boot task). If the windows do not come up within 15 seconds, it starts the boot task instead and
+says so in yellow; the tray icon then opens the windows. Without boot-on.bat it starts nothing; start things with
+your usual batch file. Either
 way the update ends with the tray icon (the dot by the clock) running, as you, not as admin. If it is not there,
 the updater says so in yellow: double-click **start-tray.bat** in the transcriber folder.
 

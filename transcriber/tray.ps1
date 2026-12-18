@@ -160,10 +160,13 @@ function Update-Tray {
 # What Open-Windows does now: 'wait' (look again at the next status), 'done' (nothing to do, now or later
 # in this run) or 'start' (start everything again with windows). Busy: an update, edit mode or a Stop/Start
 # is going on. StartedAt: when this icon started (Unix seconds). A status older than that may come from a
-# watchdog that is gone (the updater closes it without a last word), so it is waited out.
+# watchdog that is gone (the updater closes it without a last word), so it is waited out. So is a status that
+# says updating: the watchdog that wrote it was paused for an update and then closed by the updater, which
+# starts everything itself; the next watchdog's own status (updating false) decides.
 function Test-OpenWindows($Status, [double]$StartedAt, [bool]$WantWindows, [bool]$Busy, [bool]$HavePython) {
     if (-not $Status -or $Busy) { return 'wait' }
     if ([double]$Status.time -lt $StartedAt) { return 'wait' }
+    if ($Status.updating) { return 'wait' }
     if ($WantWindows -and $Status.background -and $HavePython) { return 'start' }
     return 'done'
 }

@@ -27,11 +27,13 @@ function Test-DesktopRunning {
     } catch { return $false }
 }
 
-# Process ids of running tray icons: a PowerShell whose command line has tray.ps1 (not this window).
-function Get-TrayProcessIds {
+# Process ids of running tray icons: a Windows PowerShell (start-tray.bat always uses powershell.exe) that
+# runs this transcriber folder's tray.ps1 with -File (see Test-TrayCommandLine). Never this window.
+function Get-TrayProcessIds([string]$TranscriberDir) {
+    $trayScript = Join-Path $TranscriberDir 'tray.ps1'
     try {
-        @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction Stop |
-            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*tray.ps1*' } |
+        @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
+            Where-Object { $_.ProcessId -ne $PID -and (Test-TrayCommandLine $_.CommandLine $trayScript) } |
             ForEach-Object { [int]$_.ProcessId })
     } catch { @() }
 }
@@ -67,6 +69,16 @@ function Wait-OneSecond { Start-Sleep -Seconds 1 }
 
 # ---- Decisions ---------------------------------------------------------------------------------------
 
+# True when CommandLine runs TrayScript (the full path of tray.ps1) the way start-tray.bat does:
+#   powershell -NoProfile ... -File "E:\...\tray.ps1"
+# Case does not matter; the quotes may be missing. A command that only mentions tray.ps1 (an editor, a
+# -Command, another folder's copy, tray.ps1.bak) is not a tray icon, so it is never closed or counted.
+function Test-TrayCommandLine([string]$CommandLine, [string]$TrayScript) {
+    if (-not $CommandLine -or -not $TrayScript) { return $false }
+    $path = [regex]::Escape($TrayScript)
+    return $CommandLine -match ('(?i)(^|\s)-File\s+("' + $path + '"|' + $path + ')(\s|$)')
+}
+
 # How everything starts again after the update:
 #   'None'    - no boot task (boot-on.bat not used): the updater starts nothing, as before.
 #   'Windows' - with windows (start-everything.bat), because "Open the windows when I'm signed in" is ticked
@@ -84,7 +96,10 @@ function Get-StartMode([bool]$BootTask, [string]$TranscriberDir) {
 # tray icon stop waiting for the update. Returns what happened:
 #   'None'           - nothing started (no boot task).
 #   'Windows'        - start-everything.bat started and its watchdog is running.
-#   'WindowsNotSeen' - start-everything.bat was handed to the desktop, but no watchdog showed up in time.
+#   'NotSeenFallback' - start-everything.bat was handed to the desktop, but no watchdog showed up in time, so
+#                      the boot task was started, so things run either way. Should start-everything.bat still
+#                      start late, its watchdog takes over from the hidden one (one restart, never two copies).
+#   'WindowsNotSeen' - as NotSeenFallback, but the boot task would not start either.
 #   'HiddenFallback' - windows were wanted, but there is no desktop or it would not start the file: the boot
 #                      task was started instead (the tray icon may then open the windows itself).
 #   'Hidden'         - the boot task was started.
@@ -100,6 +115,7 @@ function Start-AfterUpdate([string]$Mode, [string]$TranscriberDir, [string]$Task
                 Wait-OneSecond
                 if (Test-WatchdogRunning) { return 'Windows' }
             }
+            if (Start-BootTaskNow $TaskName) { return 'NotSeenFallback' }
             return 'WindowsNotSeen'
         }
         if (Start-BootTaskNow $TaskName) { return 'HiddenFallback' }
@@ -113,7 +129,7 @@ function Start-AfterUpdate([string]$Mode, [string]$TranscriberDir, [string]$Task
 # start-tray.bat is there to start the new one. Returns how many tray icons were closed.
 function Stop-TrayIcon([string]$TranscriberDir) {
     if (-not (Test-Path -LiteralPath (Join-Path $TranscriberDir 'start-tray.bat') -PathType Leaf)) { return 0 }
-    $trays = @(Get-TrayProcessIds)
+    $trays = @(Get-TrayProcessIds $TranscriberDir)
     if ($trays.Count -eq 0) { return 0 }
     foreach ($id in @(Get-SpeakerProcessIds)) { Stop-ProcessId $id }
     foreach ($id in $trays) { Stop-ProcessId $id }
@@ -132,12 +148,12 @@ function Stop-TrayIcon([string]$TranscriberDir) {
 function Start-TrayIcon([string]$TranscriberDir, [int]$WaitSeconds = 10) {
     $bat = Join-Path $TranscriberDir 'start-tray.bat'
     if (-not (Test-Path -LiteralPath $bat -PathType Leaf)) { return 'NoScript' }
-    if (@(Get-TrayProcessIds).Count -gt 0) { return 'Running' }
+    if (@(Get-TrayProcessIds $TranscriberDir).Count -gt 0) { return 'Running' }
     if (-not (Test-DesktopRunning)) { return 'NoDesktop' }
     if (-not (Start-Unelevated $bat)) { return 'LaunchFailed' }
     for ($i = 0; $i -lt $WaitSeconds; $i++) {
         Wait-OneSecond
-        if (@(Get-TrayProcessIds).Count -gt 0) { return 'Started' }
+        if (@(Get-TrayProcessIds $TranscriberDir).Count -gt 0) { return 'Started' }
     }
     return 'NotSeen'
 }
@@ -170,8 +186,13 @@ function Get-StartText([string]$Result, [string]$Ending, [string]$TranscriberDir
             if ($done) { $lines += New-Line $dot 'Green' }
             return $lines
         }
+        'NotSeenFallback' {
+            return @((New-Line 'start-everything.bat was started, but its watchdog did not show up in 15 seconds,' 'Yellow'),
+                     (New-Line 'so everything is starting again in the background (no windows).' 'Yellow'),
+                     (New-Line 'The tray icon opens the windows once it is running.' 'Yellow'))
+        }
         'WindowsNotSeen' {
-            return @((New-Line 'start-everything.bat was started, but its watchdog did not show up.' 'Yellow'),
+            return @((New-Line 'start-everything.bat was started, but its watchdog did not show up, and the boot task would not start.' 'Yellow'),
                      (New-Line "If no SDRTrunk watchdog window opened, double-click start-everything.bat in $TranscriberDir" 'Yellow'))
         }
         'HiddenFallback' {

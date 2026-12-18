@@ -191,6 +191,18 @@ class System:
             pids = self.transcriber_pids()
         return pids
 
+    def port_listening(self, port: int) -> bool | None:
+        """Whether anything listens on a TCP port (netstat, about 50 ms; process 0 counts too), or None when
+        netstat couldn't be asked."""
+        try:
+            out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=30,
+                                 creationflags=NO_WINDOW)
+        except (OSError, ValueError, subprocess.TimeoutExpired):  # ValueError: output it couldn't decode
+            return None
+        if out.returncode != 0:
+            return None
+        return port_listened(out.stdout, port)
+
     def transcriber_pids(self) -> set[int]:
         try:
             out = subprocess.run(["powershell", "-NoProfile", "-Command", TRANSCRIBER_QUERY],
@@ -582,17 +594,31 @@ class Transcriber(Program):
         # Touched by the transcriber after every call (worker.HEARTBEAT_FILE).
         self.heartbeat = heartbeat
         self.told_busy = False
+        self.told_stopped = False
 
     def check(self):
         if self.system.answers(self.url, timeout=30):
-            self.told_busy = False
+            self.told_busy = self.told_stopped = False
             return "ok"
         ago = self.system.modified_ago(self.heartbeat) if self.heartbeat else None
         if ago is not None and ago < TRANSCRIBER_BUSY_S:
+            # Only a transcriber that is running can be busy: it holds its port from its first second (before
+            # Whisper loads), even while too slow to answer. With nothing listening there it has stopped (Stop
+            # all, a crash, a closed window) just after a call, and is started again like any stopped program.
+            # Asked of netstat only here, after it didn't answer; None (couldn't ask) is taken as busy.
+            if self.system.port_listening(self.port) is False:
+                if not self.told_stopped:
+                    log.info("Transcriber isn't running (nothing listens on port %s), though it finished a "
+                             "call %d s ago", self.port, ago)
+                    self.told_stopped = True
+                self.told_busy = False
+                return "down"
+            self.told_stopped = False
             if not self.told_busy:
                 log.info("Transcriber is slow to answer but still transcribing calls; leaving it be")
                 self.told_busy = True
             return "unknown"
+        self.told_busy = self.told_stopped = False
         return "down"
 
     def start(self):

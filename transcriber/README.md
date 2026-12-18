@@ -853,8 +853,10 @@ Every 30 seconds it checks each one:
 * **Ollama and the transcriber** must answer at their web address. An old transcriber still holding port
   3000 is stopped before a new one starts. A transcriber that is slow to answer but finished a call in the
   last 3 minutes is busy, not stuck (low memory or a pile of waiting calls), so it is left to carry on;
-  restarting it would only add to the pile. After a restart, calls that waited are done one after every
-  two new calls, so new calls still come first but old ones aren't stuck behind them.
+  restarting it would only add to the pile. That is only while it still holds port 3000: a transcriber
+  that was closed or crashed just after a call is started again like any stopped program. After a restart,
+  calls that waited are done one after every two new calls, so new calls still come first but old ones
+  aren't stuck behind them.
 * **SDRTrunk** must be running and its window must not be "Not responding" (the same thing Task Manager
   shows).
 

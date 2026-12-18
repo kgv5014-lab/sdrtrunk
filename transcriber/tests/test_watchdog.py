@@ -56,6 +56,12 @@ class FakeSystem:
     def port_pids(self, port):
         return set(self.port)
 
+    def port_listening(self, port):
+        self.port_asked = getattr(self, "port_asked", 0) + 1
+        if not getattr(self, "netstat_works", True):
+            return None
+        return bool(self.port)
+
     def sdrtrunk_processes(self):
         return list(self.sdrtrunk)
 
@@ -162,12 +168,75 @@ def test_slow_transcriber_still_finishing_calls_is_not_restarted():
     system.time += dog.settings.startup_s
     system.up["transcriber"] = False
     system.heartbeat_ago = 60
+    system.port = {4242}   # the slow copy still holds its port
     run_checks(dog, system, dog.settings.fail_checks * 3)
     assert system.launched == [] and alerts == []
+    assert states(system)["Transcriber"] == "unknown"
     # Nothing finished for a long while: it's stuck after all.
     system.heartbeat_ago = watchdog.TRANSCRIBER_BUSY_S + 1
     run_checks(dog, system, dog.settings.fail_checks)
     assert system.launched == ["start-transcriber.bat"]
+    assert 4242 in system.killed
+
+
+def test_stopped_transcriber_with_a_fresh_heartbeat_is_started_at_once():
+    # Stop all just after a call, then Start: the heartbeat is seconds old, but nothing holds the port.
+    dog, system, _ = make(sdrtrunk_bat=BAT)
+    system.up["transcriber"] = False
+    system.heartbeat_ago = 20
+    dog.start_all()
+    assert system.launched == ["start-transcriber.bat"]
+    assert states(system)["Transcriber"] == "starting"
+
+
+def test_slow_transcriber_holding_its_port_is_not_started_twice():
+    dog, system, _ = make(sdrtrunk_bat=BAT)
+    system.up["transcriber"] = False
+    system.heartbeat_ago = 20
+    system.port = {4242}
+    dog.start_all()
+    assert system.launched == [] and system.killed == []
+
+
+def test_transcriber_that_stops_just_after_a_call_is_restarted_like_any_stopped_program():
+    # A crash or a closed window right after a call: the heartbeat is fresh, but nothing listens on its port.
+    dog, system, alerts = make()
+    dog.start_all()
+    system.time += dog.settings.startup_s
+    system.up["transcriber"] = False
+    system.heartbeat_ago = 30
+    run_checks(dog, system, dog.settings.fail_checks - 1)
+    assert system.launched == []
+    assert states(system)["Transcriber"] == "down"
+    run_checks(dog, system, 1)
+    assert system.launched == ["start-transcriber.bat"]
+    assert alerts[0][0] == "Transcriber restarted"
+
+
+def test_transcriber_is_taken_as_busy_when_netstat_cannot_be_asked():
+    dog, system, alerts = make()
+    dog.start_all()
+    system.time += dog.settings.startup_s
+    system.up["transcriber"] = False
+    system.heartbeat_ago = 30
+    system.netstat_works = False
+    run_checks(dog, system, dog.settings.fail_checks * 3)
+    assert system.launched == [] and alerts == []
+
+
+def test_port_is_only_looked_at_with_a_fresh_heartbeat():
+    # The netstat look costs a little, so a normal check (it answers) and a stale or missing heartbeat skip it.
+    dog, system, _ = make()
+    dog.start_all()
+    system.time += dog.settings.startup_s
+    run_checks(dog, system, 3)
+    assert getattr(system, "port_asked", 0) == 0
+    system.up["transcriber"] = False
+    for ago in (None, watchdog.TRANSCRIBER_BUSY_S + 1):
+        system.heartbeat_ago = ago
+        run_checks(dog, system, 1)
+        assert states(system)["Transcriber"] == "down"
+    assert getattr(system, "port_asked", 0) == 0
 
 
 def test_transcriber_is_checked_without_the_database():
@@ -286,6 +355,16 @@ def test_port_held_by_process_zero_finds_the_transcriber(monkeypatch):
     system = watchdog.System()
     assert system.port_pids(3000) == {4120, 4188}
     assert system.port_pids(3001) == set()  # nothing listening there: nobody to stop
+    assert system.port_listening(3000) is True  # process 0 counts: something listens there
+    assert system.port_listening(3001) is False
+
+
+def test_port_listening_is_none_when_netstat_cannot_be_asked(monkeypatch):
+    def run(args, **_kwargs):
+        raise OSError("no netstat")
+
+    monkeypatch.setattr(watchdog.subprocess, "run", run)
+    assert watchdog.System().port_listening(3000) is None
 
 
 def test_transcriber_query_skips_the_other_parts():

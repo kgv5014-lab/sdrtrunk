@@ -742,3 +742,11 @@ def test_windows_process_list_and_window_check_on_this_pc():
     assert found is not None and os.getpid() in found and found[os.getpid()]
     assert watchdog.win32_responding(os.getpid()) is True  # no window of its own: responding
     assert isinstance(watchdog.win32_processes(("no-such-program.exe",)), dict)
+
+
+def test_port_listening_is_none_when_netstat_output_cannot_be_decoded(monkeypatch):
+    """T18 review N1: undecodable netstat output must not stop the watchdog; it counts as 'couldn't ask'."""
+    def bad_run(*args, **kwargs):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    monkeypatch.setattr(watchdog.subprocess, "run", bad_run)
+    assert watchdog.System().port_listening(3000) is None

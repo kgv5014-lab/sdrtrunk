@@ -197,7 +197,7 @@ class System:
         try:
             out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=30,
                                  creationflags=NO_WINDOW)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):  # ValueError: output it couldn't decode
             return None
         if out.returncode != 0:
             return None
@@ -618,6 +618,7 @@ class Transcriber(Program):
                 log.info("Transcriber is slow to answer but still transcribing calls; leaving it be")
                 self.told_busy = True
             return "unknown"
+        self.told_busy = self.told_stopped = False
         return "down"
 
     def start(self):

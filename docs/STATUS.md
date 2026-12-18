@@ -82,7 +82,11 @@ running; so only signing in, `start-tray.bat` or `start-everything.bat` bring it
 
 ## Merged, not yet deployed
 
-Nothing.
+- T18 (2026-12-17): the watchdog starts a stopped transcriber at once even if it finished a call just before
+  (on 2026-12-17 21:41 it waited, and SDRTrunk's aviation mute clicks failed meanwhile).
+- T17 (2026-12-17): every update ends with the tray icon running, and everything starts once, with windows or not
+  as the tray's 'Open the windows when I'm signed in' says. After the first update with T17, check in Task Manager
+  (Details, Elevated column) that the tray, watchdog, SDRTrunk and transcriber are not elevated.
 
 ## Fixed 2026-12-15 (T10)
 
@@ -91,8 +95,8 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master + T5 + T6, 9c5bb8c2, 2026-12-17, live system running, BelowNormal): 803 tests,
-  803 passed, 0 failed, 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
+- **Transcriber** (master + T18, 2026-12-17 22:30, live system running, BelowNormal, PC busy): 810 tests,
+  810 passed, 0 failed, 1011 s. Before: master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
 - **Java** (master + T16, 8bc30732, 2026-12-17, SDRTrunk not running, BelowNormal): `gradlew.bat test --no-daemon

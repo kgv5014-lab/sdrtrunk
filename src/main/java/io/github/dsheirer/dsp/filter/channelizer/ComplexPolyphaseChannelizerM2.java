@@ -54,6 +54,10 @@ import org.slf4j.LoggerFactory;
  *   -Rearrange the sub-channel results to correctly order the sub-channels
  *   -Perform IFFT
  *
+ * The multiply and accumulate step uses the Vector API (VectorPolyphaseFilter) by default on CPUs with vectors of at
+ * least 256 bits, and the built-in Java loop otherwise or with -Dsdrtrunk.channelizer.filter=java (see
+ * PolyphaseFilterFactory).  Both give bit-for-bit identical output.
+ *
  * Note: design the prototype filter as a Nyquist windowed filter with a -6.02 db attenuation at the channel edge
  * frequency if you need Perfect Reconstruction where you'll later re-join two or more channels to form a wider
  * bandwidth channel or to isolate a signal that located between two channels.
@@ -108,6 +112,14 @@ public class ComplexPolyphaseChannelizerM2 extends AbstractComplexPolyphaseChann
      * init() alongside the other rate-dependent buffers.
      */
     private float[] mFilterAccumulator;
+    /**
+     * Filter (multiply-accumulate) implementation chosen by PolyphaseFilterFactory: the Vector API filter by default on
+     * CPUs with vectors of at least 256 bits.  Null means the built-in Java loop in process(), which is the default
+     * on other CPUs and is selected with -Dsdrtrunk.channelizer.filter=java.  Both give bit-identical output.  Each
+     * channelizer has its own instance.  The vector filter comes as a HandOffPolyphaseFilter, which runs the Java loop
+     * until the JVM's background warm-up has compiled the vector filter.
+     */
+    private PolyphaseFilter mFilter;
     private boolean mTopBlockIndicator = true;
     private int[] mTopBlockMap;
     private int[] mMiddleBlockMap;
@@ -351,12 +363,36 @@ public class ComplexPolyphaseChannelizerM2 extends AbstractComplexPolyphaseChann
     }
 
     /**
+     * Filter implementation in use, or null for the built-in Java loop.  For tests and the benchmark.
+     */
+    PolyphaseFilter getPolyphaseFilter()
+    {
+        return mFilter;
+    }
+
+    /**
+     * Replaces the filter implementation (null for the built-in Java loop) until the next sample rate change.  For
+     * tests and the benchmark only; call it from the thread that calls receive().
+     * @param filter with this channelizer's sub-channel count and taps per channel
+     */
+    void setPolyphaseFilter(PolyphaseFilter filter)
+    {
+        if(filter != null && (filter.getSubChannelCount() != getSubChannelCount() ||
+            filter.getTapsPerChannel() != mTapsPerChannel))
+        {
+            throw new IllegalArgumentException("Filter shape doesn't match the channelizer");
+        }
+
+        mFilter = filter;
+    }
+
+    /**
      * Rearranges the filter coefficients to align with a contiguous sample buffer for processing efficiency.
      * @param coefficients of the polyphase filter
      * @param channelCount number of channels where each channel is an I/Q pair
      * @return filter rearranged for inline sample buffer processing
      */
-    private static float[] getAlignedFilter(float[] coefficients, int channelCount, int tapsPerChannel)
+    static float[] getAlignedFilter(float[] coefficients, int channelCount, int tapsPerChannel)
     {
         float[] filter = new float[channelCount * tapsPerChannel * 2];
         int blockSize = channelCount;
@@ -408,29 +444,41 @@ public class ComplexPolyphaseChannelizerM2 extends AbstractComplexPolyphaseChann
      * per-call interim product array entirely and preserves bit-for-bit identical output: for each sub-channel the
      * tap products are summed in the same ascending tap order as before, and the JVM does not contract the separate
      * float multiply/add into an FMA without an explicit Math.fma() call.
+     *
+     * When a filter implementation is selected (mFilter, the Vector API filter by default on CPUs with vectors of at
+     * least 256 bits), it computes the same sums, bit for bit, in place of the built-in loop.
      */
     private void process()
     {
         final int subChannelCount = getSubChannelCount();
-        final int tapsPerChannel = mTapsPerChannel;
         final float[] inlineSamples = mInlineSamples;
-        final float[] inlineFilter = mInlineFilter;
         final float[] filterAccumulator = mFilterAccumulator;
         final int windowOffset = mWindowOffset;
+        final PolyphaseFilter filter = mFilter;
 
-        //Reset the reused accumulator to zero before summing this block's tap products
-        Arrays.fill(filterAccumulator, 0.0f);
-
-        //Fused multiply-accumulate: multiply each sample by its corresponding filter tap and accumulate the product
-        //directly into the appropriate I/Q sub-channel accumulator.
-        for(int tap = 0; tap < tapsPerChannel; tap++)
+        if(filter != null)
         {
-            final int tapOffset = tap * subChannelCount;
+            filter.filter(inlineSamples, windowOffset, filterAccumulator);
+        }
+        else
+        {
+            final int tapsPerChannel = mTapsPerChannel;
+            final float[] inlineFilter = mInlineFilter;
 
-            for(int channel = 0; channel < subChannelCount; channel++)
+            //Reset the reused accumulator to zero before summing this block's tap products
+            Arrays.fill(filterAccumulator, 0.0f);
+
+            //Fused multiply-accumulate: multiply each sample by its corresponding filter tap and accumulate the product
+            //directly into the appropriate I/Q sub-channel accumulator.
+            for(int tap = 0; tap < tapsPerChannel; tap++)
             {
-                final int index = tapOffset + channel;
-                filterAccumulator[channel] += inlineSamples[windowOffset + index] * inlineFilter[index];
+                final int tapOffset = tap * subChannelCount;
+
+                for(int channel = 0; channel < subChannelCount; channel++)
+                {
+                    final int index = tapOffset + channel;
+                    filterAccumulator[channel] += inlineSamples[windowOffset + index] * inlineFilter[index];
+                }
             }
         }
 
@@ -472,6 +520,8 @@ public class ComplexPolyphaseChannelizerM2 extends AbstractComplexPolyphaseChann
         mWindowOffset = mSamplesPerBlock * SAMPLE_BUFFER_SPARE_BLOCKS;
         mInlineSamples = new float[mWindowOffset + bufferLength];
         mFilterAccumulator = new float[getSubChannelCount()];
+        //Vector API filter by default on CPUs with vectors of at least 256 bits, else null (the built-in Java loop)
+        mFilter = PolyphaseFilterFactory.getChannelizerFilter(mInlineFilter, getSubChannelCount(), mTapsPerChannel);
         mBatchPool = new ArrayBlockingQueue<>(MAXIMUM_POOLED_BATCHES);
         mBatchSamples = getBatchSamples();
     }

@@ -267,6 +267,34 @@ test {
     }
 }
 
+/**
+ * Channelizer filter benchmark (task T16): the channelizer's Java loop against the Vector API filter that is its
+ * default.  Times the filter step alone (interleaved rounds in one JVM) and the whole channelizer's receive() at
+ * 2.4 MSPS (each selection in its own forked JVM), checks that both give identical output, reports the bytes
+ * allocated per block, and times the first 2 seconds of data in fresh JVMs (startup).  Report:
+ * build/channelizer-filter-benchmark.txt.  Takes about 3 minutes; -Pbenchmark.quick=true for a short smoke run.  Never
+ * part of the build or the tests.
+ */
+tasks.register('channelizerFilterBenchmark', JavaExec) {
+    group = 'benchmark'
+    description = 'Times the channelizer filter: Java loop vs Vector API. Report: build/channelizer-filter-benchmark.txt'
+    dependsOn 'testClasses'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'io.github.dsheirer.dsp.filter.channelizer.PolyphaseFilterBenchmark'
+    //The live JVM options that matter for the JIT compiler (vector module, object headers), with a small heap
+    jvmArgs = ['--add-modules=jdk.incubator.vector', '--enable-preview', '-XX:-UseCompactObjectHeaders',
+               '-Xms256m', '-Xmx512m']
+    //In-memory preferences: the benchmark never reads or changes the user's settings or calibrations
+    systemProperty 'java.util.prefs.PreferencesFactory', 'io.github.dsheirer.settings.MemoryPreferencesFactory'
+    ['benchmark.quick', 'benchmark.rounds', 'benchmark.roundMillis', 'benchmark.warmupMillis', 'benchmark.forks',
+     'benchmark.sampleRates'].each { name ->
+        if(project.hasProperty(name)) {
+            systemProperty name, project.property(name)
+        }
+    }
+    args = [layout.buildDirectory.file('channelizer-filter-benchmark.txt').get().asFile.absolutePath]
+}
+
 jar {
     manifest {
         attributes (

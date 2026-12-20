@@ -15,7 +15,7 @@ from sdrtrunk_transcriber.config import Config
 from sdrtrunk_transcriber.db import Database
 from sdrtrunk_transcriber.places import PlaceBook
 from sdrtrunk_transcriber.selfcheck import (FIXED, OK, RETRY_MAX_TEMPERATURE, UNSURE, SelfCheck, better,
-                                            capped_temperatures, loop_words, names)
+                                            capped_temperatures, loop_words, names, same_name)
 from sdrtrunk_transcriber.worker import TranscriptionWorker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,8 +97,9 @@ def test_better():
 
 
 def test_names():
-    assert names("Engine 2011 to Northampton Street, Medic 4581 at Zebulon Street.") == {
-        "engine 2011", "northampton street", "medic 4581", "zebulon street"}
+    assert names("Engine 2011 to Northampton Street, Medic 4581 at Zebulon St.") == {
+        (("engine", "2011"), None), (("northampton",), "street"), (("medic", "4581"), None),
+        (("zebulon",), "street")}
     # Everyday words ending in a street word, and short numbers, are no names.
     assert names("on the way, same road, Engine 9 and Medic 4") == set()
     assert names("") == set() and names(None) == set()
@@ -125,9 +126,16 @@ def test_retry_that_only_leaves_out_a_misheard_name_is_not_a_fix(checker):
     first = "Engine 2011 to Zebulon Street"
     p1 = checker.problems(first, -0.5, 4.0, *FIRE)
     assert p1 == ['unknown street "Zebulon Street"']
-    # Same confidence, the street just gone: the misheard street still counts, so it's a tie and the
-    # first try stays.
+    # The street just gone: leaving a misheard street out is not fixing it, so the first try stays even
+    # when the retry is surer (review finding F1), and even when it also clears "Whisper unsure".
     assert not better((first, -0.5, p1), ("Engine 2011 to the street", -0.5, []))
+    assert not better((first, -0.5, p1), ("Engine 2011 to the scene", -0.3, []))
+    unsure = ["Whisper unsure", *p1]
+    assert not better((first, -0.9, unsure), ("Engine 2011 to the scene", -0.3, []))
+    # A misheard unit left out is no fix either.
+    first9711 = "Engine 9711 to Northampton Street"
+    assert not better((first9711, -0.9, checker.problems(first9711, -0.9, 4.0, *FIRE)),
+                      ("Engine to Northampton Street", -0.2, []))
     # A retry that hears it as a street the list knows is a real fix (also next to another known one).
     retry = "Engine 2011 to Nevin Avenue for Northampton Street"
     assert better(("Engine 2011 to Zebulon Street for Northampton Street", -0.5, p1),
@@ -138,6 +146,24 @@ def test_retry_that_only_leaves_out_a_misheard_name_is_not_a_fix(checker):
     first, fixed = "Engine 9711 responding", "Engine 2011 responding"
     assert better((first, -0.5, checker.problems(first, -0.5, 4.0, *FIRE)),
                   (fixed, -0.5, checker.problems(fixed, -0.5, 4.0, *FIRE)))
+
+
+def test_same_street_written_differently_is_not_lost(checker):
+    """Review finding F3: the same known street must match across tries however the words around it or
+    the street word are written, or a better retry could never win."""
+    assert same_name((("copy", "northampton"), "street"), (("northampton",), "street"))
+    assert not same_name((("north", "walnut"), "street"), (("south", "walnut"), "street"))
+    assert not same_name((("walnut",), "street"), (("walnut",), "avenue"))
+    assert not same_name((("engine", "2011"), None), (("engine", "2012"), None))
+    unsure = ["Whisper unsure"]
+    assert better(("Copy Northampton Street", -0.9, unsure), ("Copy, Northampton Street", -0.3, []))
+    assert better(("Copy, Northampton Street", -0.9, unsure), ("Copy Northampton Street", -0.3, []))
+    assert better(("Engine 2011 to Northampton St.", -0.9, unsure),
+                  ("Engine 2011 to Northampton Street", -0.3, []))
+    # A different known street with the same last word is still a swap, and still loses.
+    first = "Engine 2011 to North Northampton Street"
+    assert checker.problems(first, -0.9, 4.0, *FIRE) == unsure
+    assert not better((first, -0.9, unsure), ("Engine 2011 to South Northampton Street", -0.3, []))
 
 
 def test_retry_still_wins_the_old_ways(checker):
@@ -269,6 +295,19 @@ def test_retry_that_drops_the_street_is_thrown_away(tmp_path, placebook, codeboo
     assert backend.calls == [False, True]
     assert call["transcript"] == "Engine 9711 to Northampton Street"
     assert call["check_status"] == UNSURE
+    assert call["first_transcript"] is None
+
+
+def test_retry_that_leaves_out_a_misheard_street_is_thrown_away(tmp_path, placebook, codebook):
+    """End to end (review finding F1): the first try is flagged only for a street the list doesn't know;
+    the surer retry leaves the street out. That is no fix, so the first try stays, marked unsure."""
+    first = Transcript("Engine 2011 to Zebulon Street", -0.5)
+    backend = TwoTries(first, Transcript("Engine 2011 to the scene", -0.3))
+    call = run_call(tmp_path, placebook, codebook, backend)
+    assert backend.calls == [False, True]
+    assert call["transcript"] == "Engine 2011 to Zebulon Street"
+    assert call["check_status"] == UNSURE
+    assert "Zebulon" in call["check_notes"]
     assert call["first_transcript"] is None
 
 

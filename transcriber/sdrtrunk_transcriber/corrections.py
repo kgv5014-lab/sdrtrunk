@@ -10,7 +10,8 @@ Hand edits to the file apply without a restart.
 
 A fix made once on the page is saved as "seen once" and not used yet: one-off edits (a word that was
 wrong only in that call) would otherwise change that word in every later call on every talkgroup. The
-same fix made a second time turns it into "learned", used from then on. Rows learned before this rule,
+same fix made a second time (in another edit; the same words fixed twice in one edit count once) turns
+it into "learned", used from then on. Rows learned before this rule,
 and hand-made rows, are used as they are.
 """
 
@@ -211,7 +212,8 @@ class CorrectionBook:
         """Records the word replacements between a transcript and Ken's correction of it. A new one waits
         as "seen once"; made again, it becomes "learned" and is used from then on.
         Returns the corrections that were added or counted again."""
-        pairs = learn_pairs(original, corrected)
+        # The same words fixed twice in one call count as one time, or one edit would skip the wait.
+        pairs = list({(h.lower(), c.lower()): (h, c) for h, c in learn_pairs(original, corrected)}.values())
         if not pairs or self.path is None:
             return []
         self.reload_if_changed()

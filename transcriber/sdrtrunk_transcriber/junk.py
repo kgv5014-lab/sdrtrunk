@@ -1,6 +1,6 @@
 """Removes text Whisper made up rather than heard.
 
-Three patterns show up in real radio calls:
+Five patterns show up in real radio calls:
 - A whole call that is only a stock phrase ("Thank you.", "Bye-bye.") heard with low confidence.
   Whisper produces these on noise and squelch tails.
 - Loops: the same word or phrase over and over, or a counting run ("11, 12, 13, 14, 14, 15...").
@@ -8,7 +8,8 @@ Three patterns show up in real radio calls:
 - Foreign script: on noise Whisper sometimes writes Korean, Chinese, Cyrillic, Arabic and so on even
   when told the language is English.
 - A "Thank you." or "Bye." tacked on after real speech, on the squelch tail: dropped only when it is
-  Whisper's last segment and Whisper itself marked that segment unlikely (drop_trailing_stock).
+  Whisper's last segment and Whisper itself marked that segment unlikely (drop_trailing_stock). Not
+  used yet: nothing calls drop_trailing_stock until backends.clean_segments is changed to.
 """
 
 import re

@@ -68,6 +68,21 @@ def test_one_off_fix_does_not_spread_to_other_calls(tmp_path):
     assert book.items() == []
 
 
+def test_same_fix_twice_in_one_edit_counts_once(tmp_path):
+    """Review finding F2: one edit that fixes the same words twice in a call is still one time, so it
+    waits like any other first fix (and the page shows it once)."""
+    path = tmp_path / "corrections.csv"
+    book = CorrectionBook(path)
+    learned = book.learn("never mind said never mind", "Nevin said Nevin")
+    assert [(r["heard"], r["correct"], r["count"], r["source"]) for r in learned] == [
+        ("never mind", "Nevin", "1", "seen once")]
+    assert CorrectionBook(path).normalize("never mind") == "never mind"
+    # Differences in capitals are the same fix too.
+    learned = book.learn("Never Mind and never mind", "Nevin and nevin")
+    assert [(r["count"], r["source"]) for r in learned] == [("2", "learned")]
+    assert CorrectionBook(path).normalize("never mind") == "Nevin"
+
+
 def test_rows_from_before_the_rule_keep_working(tmp_path):
     """Rows the page learned before (source "learned", count 1) and hand-made rows apply as before; a
     "seen once" row applies once its count is 2 or more, also when set by hand."""
@@ -155,7 +170,16 @@ def test_real_thank_you_and_other_calls_are_unchanged():
         [speech, early], True)
 
 
-def test_loops_are_collapsed():
+def test_junk_docstring_matches_what_runs():
+    """Review finding F4: the module docstring counts its patterns right and says the trailing rule is
+    not called yet, so nobody reads it as current behaviour."""
+    import re
+
+    from sdrtrunk_transcriber import junk
+    doc = junk.__doc__
+    count = {"three": 3, "four": 4, "five": 5, "six": 6}[re.search(r"(\w+) patterns", doc).group(1).lower()]
+    assert count == sum(1 for line in doc.splitlines() if line.startswith("- "))
+    assert "not used yet" in " ".join(doc.split()).lower()
     loop = "10-27, 10-4, 10-6, " + ", ".join(["10-4"] * 22) + ","
     assert remove_junk(loop, -0.5, []) == ("10-27, 10-4, 10-6, 10-4.", ["loop"])
     assert remove_junk("11-8, 10-4, Main Street, 11-8, 10-4, Main Street, 11-8, 10-4, Main Street,", -0.5, [])[0] \

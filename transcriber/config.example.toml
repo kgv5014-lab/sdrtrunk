@@ -158,6 +158,36 @@ ollama_below_confidence = -0.45
 retry = true
 retry_beam_size = 10
 
+[second_look]
+# The overnight second look: calls the self-check left "still unsure" get another careful Whisper try at
+# night, with the streets and units of the calls around them as hints (by then the calls after them are in
+# too). A new version is kept only when it is really better; the call log marks it "second look" and has an
+# Undo. Off by default. Needs [self_check] on and the faster-whisper backend.
+enabled = false
+# Local hours it works in (1:00 to 5:00). They may wrap past midnight: 23 and 3.
+start_hour = 1
+end_hour = 5
+# The most calls it looks at in one night.
+max_calls = 300
+# Calls at least this many minutes old (so the calls after them are in), and at most this many hours old.
+min_age_minutes = 30
+max_age_hours = 24
+# Calls on the same talkgroup this many minutes either side give the hints.
+neighbor_minutes = 10
+# The call just before is also given to Whisper as the words said last, if it came this many minutes before.
+previous_minutes = 2
+# Room for the hints in Whisper's prompt, in characters.
+hint_chars = 200
+# How many calls before and after Ollama sees when it picks among Whisper's versions.
+context_calls = 3
+# It starts a try only when no call has come in for this many seconds; a live call then waits at most for
+# the one try already running (a few seconds).
+quiet_seconds = 15
+# Let the Ollama model from [summaries] pick among Whisper's own versions. It never writes words of its own.
+# Without it (or with Ollama down) the careful retry's own rule decides, as for live calls.
+ollama = true
+ollama_timeout_s = 60.0
+
 [speakers]
 # Marks who is talking in each call: Dispatch, or a unit ("1781", "Medic 27"). SDRTrunk only sends the
 # radio ID of some talkers, so it's read from the radio ID when there is one (radio IDs learn their

@@ -38,6 +38,7 @@
   .edit { margin-left: auto; padding: 2px 10px; font-size: 12px; }
   .fixed { color: var(--accent); }
   .first { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .first a { color: var(--accent); cursor: pointer; margin-left: 6px; }
   .meta b.dispatch { color: var(--warn); }
   .meta b.unit { color: var(--accent); }
   .medevac { font-size: 11px; font-weight: 700; letter-spacing: 0.03em; border-radius: 6px; padding: 1px 6px; color: #fff; background: #d33c2f; }
@@ -111,6 +112,14 @@ function render(call) {
   if (call.check_status === 'unsure') meta.append(el('span', 'low', 'still unsure: ' + (call.check_notes || 'looks garbled')));
   else if (call.check_status !== 'rechecked' && call.confidence !== null && call.confidence < -0.8) meta.append(el('span', 'low', 'low confidence'));
   if (call.check_status === 'rechecked') meta.append(el('span', 'fixed', 'rechecked'));
+  // The overnight second look ran Whisper again with hints from the calls around and kept its version.
+  const look = call.second_look;
+  if (look && look.changed) {
+    const mark = el('span', 'fixed', 'second look');
+    mark.title = 'Changed at night by the second look (' + (look.how || 'careful retry') + ')' +
+      (look.picked_by === 'ollama' && look.reason ? '. Ollama: ' + look.reason : '');
+    meta.append(mark);
+  } else if (look && look.undone) meta.append(el('span', '', 'second look undone'));
   if (call.corrected_at) meta.append(el('span', 'fixed', 'fixed by hand'));
   if (call.address_fix && !call.corrected_at) meta.append(el('span', 'fixed', 'address fixed, heard as ' + call.address_fix));
   if (call.audio_deleted_at) meta.append(el('span', '', 'audio deleted'));
@@ -134,6 +143,25 @@ function render(call) {
   card.append(el('div', cls, text));
   // The self-check ran Whisper again and kept the second try; the first is shown for comparison.
   if (call.first_transcript && call.status === 'done') card.append(el('div', 'first', 'first try: ' + call.first_transcript));
+  // What the second look replaced, with Undo (gone once the call is fixed by hand).
+  if (look && look.changed && !call.corrected_at && call.status === 'done') {
+    const before = el('div', 'first', 'before the second look: ' + (look.before_text || '(nothing)'));
+    if (!GUEST) {
+      const undo = el('a', '', 'Undo');
+      undo.addEventListener('click', async () => {
+        try {
+          const res = await fetch('api/calls/' + call.id + '/second-look/undo', { method: 'POST' });
+          const result = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(result.detail || res.statusText);
+          card.replaceWith(render(result.call));
+        } catch (e) {
+          undo.replaceWith(' (could not undo: ' + e.message + ')');
+        }
+      });
+      before.append(undo);
+    }
+    card.append(before);
+  }
   if (call.summary) {
     const sum = el('div', 'summary');
     sum.append(el('span', 'ai', 'AI'), call.summary + (call.summary_tags && call.summary_tags.length ? ' · ' + call.summary_tags.join(', ') : ''));

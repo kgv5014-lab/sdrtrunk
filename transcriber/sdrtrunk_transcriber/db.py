@@ -251,6 +251,22 @@ CREATE TABLE IF NOT EXISTS checks (
     typed_at INTEGER,
     skipped INTEGER NOT NULL DEFAULT 0   -- couldn't make it out
 );
+
+-- Every version a careful retry made, live (the self-check's retry) or at night (second_look.py), so retries
+-- can be judged later (E2 A4). One row per version. Older code opening the file never looks at it.
+CREATE TABLE IF NOT EXISTS call_versions (
+    id INTEGER PRIMARY KEY,
+    call_id INTEGER NOT NULL,
+    made_at INTEGER NOT NULL,            -- unix seconds
+    pass TEXT NOT NULL,                  -- live or second look
+    how TEXT NOT NULL,                   -- first try, careful retry, hints from the calls around, with the call before
+    transcript TEXT,                     -- finished text (junk removed, places, codes, fixes), before the address check
+    transcript_raw TEXT,                 -- exactly what Whisper returned
+    confidence REAL,
+    problems TEXT,                       -- what the self-check found, '; '-joined; NULL = looked fine
+    kept INTEGER NOT NULL DEFAULT 0      -- 1 = the version the call log kept after this pass
+);
+CREATE INDEX IF NOT EXISTS call_versions_call ON call_versions(call_id);
 """
 
 FTS_SCHEMA = """
@@ -397,6 +413,10 @@ class Database:
             self._conn.execute("ALTER TABLE calls ADD COLUMN check_status TEXT")
             self._conn.execute("ALTER TABLE calls ADD COLUMN check_notes TEXT")
             self._conn.execute("ALTER TABLE calls ADD COLUMN first_transcript TEXT")
+        if "second_look" not in columns:
+            # The overnight second look (second_look.py), as JSON: when, changed or not, how, picked by whom,
+            # and for a change the text it wrote ("after") and the columns Undo puts back ("before").
+            self._conn.execute("ALTER TABLE calls ADD COLUMN second_look TEXT")
         if "speaker_kind" not in columns:
             # Who is talking (speakers.py): dispatch, unit or NULL; the name shown; what decided it.
             self._conn.execute("ALTER TABLE calls ADD COLUMN speaker_kind TEXT")
@@ -494,6 +514,63 @@ class Database:
             )
             self._conn.commit()
             self._changed("calls", (call_id,))
+
+    def update_call_if(self, call_id: int, transcript_was: str | None, **values) -> bool:
+        """update_call, but only while the call still has this transcript and was not fixed by hand. False
+        when it changed meanwhile (the second look and its Undo never overwrite a hand fix)."""
+        assignments = ", ".join(f"{name} = ?" for name in values)
+        with self._lock:
+            cur = self._conn.execute(
+                f"UPDATE calls SET {assignments} WHERE id = ? AND transcript IS ? AND corrected_at IS NULL",
+                [*values.values(), call_id, transcript_was])
+            self._conn.commit()
+            if cur.rowcount == 1:
+                self._changed("calls", (call_id,))
+        return cur.rowcount == 1
+
+    def add_versions(self, call_id: int, pass_: str, versions: list[dict], when: int | None = None):
+        """Keeps the versions a careful retry made (call_versions): each a dict with how, transcript,
+        transcript_raw, confidence, problems ('; '-joined or None) and kept."""
+        when = int(time.time()) if when is None else int(when)
+        rows = [(call_id, when, pass_, v["how"], v.get("transcript"), v.get("transcript_raw"), v.get("confidence"),
+                 v.get("problems"), int(bool(v.get("kept")))) for v in versions]
+        with self._lock:
+            self._conn.executemany(
+                "INSERT INTO call_versions (call_id, made_at, pass, how, transcript, transcript_raw, confidence, "
+                "problems, kept) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            self._conn.commit()
+
+    def versions(self, call_id: int) -> list[dict]:
+        """The kept versions of a call, oldest first."""
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM call_versions WHERE call_id = ? ORDER BY id",
+                                      (call_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def second_look_candidates(self, since: int, until: int, limit: int) -> list[int]:
+        """Calls the self-check left unsure, between those times, oldest first, that the second look may take:
+        transcribed with words, not fixed by hand, audio kept, not air band, not looked at before."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM calls WHERE call_time >= ? AND call_time <= ? AND status = 'done' "
+                "AND check_status = 'unsure' AND second_look IS NULL AND corrected_at IS NULL "
+                "AND audio_deleted_at IS NULL AND air IS NULL AND transcript IS NOT NULL AND transcript != '' "
+                "ORDER BY call_time, id LIMIT ?", (since, until, limit)).fetchall()
+        return [row["id"] for row in rows]
+
+    def calls_around(self, talkgroup: str, call_time: int, before_s: float, after_s: float,
+                     call_id: int) -> list[dict]:
+        """The transcribed calls on a talkgroup this long before and after a call, oldest first, each with the
+        labels of the places found in it, '|'-joined (the second look's hints)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT c.id, c.call_time, c.transcript, c.talker_alias, "
+                "(SELECT group_concat(p.label, '|') FROM call_places p WHERE p.call_id = c.id) AS places "
+                "FROM calls c WHERE c.talkgroup = ? AND c.call_time >= ? AND c.call_time <= ? AND c.id != ? "
+                "AND c.status = 'done' AND c.transcript IS NOT NULL AND c.transcript != '' "
+                "ORDER BY c.call_time, c.id",
+                (talkgroup, call_time - before_s, call_time + after_s, call_id)).fetchall()
+        return [dict(row) for row in rows]
 
     def get_call(self, call_id: int) -> dict | None:
         with self._lock:

@@ -693,9 +693,21 @@ Whisper also gets street and unit names learned from the call log, so nothing ne
   unit call signs said most often (three times or more). These are better hints than the biggest roads,
   many of which hardly ever come up on the radio.
 
-They take up to 160 characters of the hint list (see the shares below). Settings are under `[hints]` in
-config.toml; `enabled = false` turns them off. To see whether they help, run **compare-hints.bat**: it runs
-the same calls without and with the learned hints and scores both against your fixes.
+- **Who is talking:** the call sign of the unit talking in this call, and of the units heard on the same
+  talkgroup in the last 10 minutes (up to 8, the newest first). SDRTrunk sends each call with the radio
+  ID of the talker and its alias, which the call log shows in the From column, for example
+  `1783 (1117083)`. When the alias is a call sign (`1783`, `17-81`, `Medic 27`), that is the hint. When
+  it is a name (`County`, `Dispatch`) or the radio ID itself, the hint is the call sign the program
+  learned that radio says (section "Who is talking" further up), once it has heard it at least twice. So a call from 1783
+  that says "83 to 46" gets 1783 in its hints (and 1746, if 1746 was heard on the talkgroup lately), and
+  1746's answer gets both. A call sign that `codes.csv`
+  knows as a unit is written as one number (`17-81` becomes `1781`). A call with no radio ID and no
+  alias, on a talkgroup where no unit was heard lately, gets the same hints as before.
+
+They take up to 160 characters of the hint list, and the units of the call up to 50 (see the shares
+below). Settings are under `[hints]` in config.toml; `enabled = false` turns them all off. To see whether
+the learned hints help, run **compare-hints.bat**: it runs the same calls without and with the learned
+hints and scores both against your fixes (it does not try the units of the call yet).
 
 ### How the hint list is shared
 
@@ -707,8 +719,15 @@ each kind of hint has its own share of the 600:
 | Streets and landmarks | 160 (about 8-10 names) | `places.csv` |
 | 10-codes | 60 | `codes.csv`, rows with `prompt` = `yes` |
 | Learned corrections | 80 | `corrections.csv` (words fixed on the call log page) |
-| Hints learned from your calls | 110 | the call log (above) |
-| Your vocabulary | 190 | `vocabulary.txt` |
+| Hints learned from your calls | 80 | the call log (above) |
+| Who is talking and the units heard lately | 50 (about 6 call signs) | the call log (above) |
+| Your vocabulary | 170 | `vocabulary.txt` |
+
+The 50 for the units of the call come from the learned hints (30: their units are the talkgroup's most
+heard of the month, while this list names the ones on the air right now) and from your vocabulary (20,
+one or two of its first lines when the list is full). A call with no units to name gives the 50 back,
+so its learned hints keep 110 and your vocabulary 190, as before. The units of the call come right
+before your vocabulary, the unit talking last of them.
 
 A long list is cut to its share, so it can no longer push the others out. Before the shares, the
 vocabulary and the learned hints filled the whole list and not one street name reached Whisper. Room a
@@ -730,9 +749,10 @@ top of a long file no longer reach Whisper. So you may want to:
   below shows it), and their room in vocabulary.txt goes to your other names.
 
 `transcriber.log` has one line per call saying what the list held, for example
-`Call 528001 hints 598: places 10/25 codes 8/15 fixes 10/21 learned 6 vocab 23/36`.
+`Call 528001 hints 598: places 10/25 codes 8/15 fixes 10/21 learned 6 talkers 3 vocab 23/36`.
 598 is how many characters the list has. "places 10/25" means 10 of the 25 street names offered made it
-in; a single number means none of that kind was cut ("fixes" are the learned corrections). The
+in; a single number means none of that kind was cut ("fixes" are the learned corrections, "talkers" the
+unit talking and the units heard lately; a call with none has no "talkers"). The
 terms themselves are not written to the log. Air calls use their own list and get no line. The line adds
 about 30% to the size of the log, so each of its three files (transcriber.log and two older copies) now
 holds up to 2.6 MB instead of 2 MB, and the log still goes back about as many hours as before.

@@ -127,12 +127,14 @@ class TranscriptionWorker:
             # Air calls hear none of the county hints, which Whisper wrote into pilot talk.
             return prompt_terms(airtalk.PROMPT_TERMS, self.air_vocabulary)
         # Places first (dropped first when it's too long), then codes, then words fixed on the call log
-        # page, then streets and units learned from the call log, then the user's own vocabulary, which
-        # Whisper weighs most as it comes last.
+        # page, then streets and units learned from the call log, then the unit talking and the units heard
+        # lately on the talkgroup, then the user's own vocabulary, which Whisper weighs most as it comes last.
         # Each kind keeps its own share of the room (hints.SHARES), so a long list can't push the others out.
         learned = self.hints.terms(call.get("talkgroup"), call.get("call_time")) if self.hints and call else []
+        talkers = self.hints.talkers(call, self.codebook) if self.hints and call else []
         held = hints.share_out(self.placebook.prompt_terms(*context), self.codebook.prompt_terms(),
-                               self.corrections.prompt_terms(), learned, self.vocabulary, limit=PROMPT_LIMIT)
+                               self.corrections.prompt_terms(), learned, self.vocabulary, limit=PROMPT_LIMIT,
+                               talkers=talkers)
         if call and call.get("id") is not None:
             held.log(call["id"])
         return held.terms

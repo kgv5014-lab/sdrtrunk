@@ -6,6 +6,10 @@ the ones each talkgroup names most.
 - Most heard: over the last month ([hints] history_days), the places found most often in each
   talkgroup's calls, and the unit call signs said most often. Talkgroups with few calls of their own
   get the county-wide favorites.
+- Talkers (talkers()): the call sign of the unit talking in this call, from SDRTrunk's talker alias or
+  the sign speakers.py learned for its radio ID, and the units heard on the same talkgroup in the last
+  few minutes. A unit with radio ID 1117083 and alias 1783 that says "83 to 46" gets "1783" in its hint
+  list, and so does the call that answers it.
 
 Nothing here is written to a file. The log is read on its own read-only connection, so it works the
 same in the service and in compare.py, which asks for the hints a call would have had at its time.
@@ -38,8 +42,8 @@ SPELLED = {"qrs": "QRS"}
 MAX_INCIDENTS = 4
 
 # The kinds of hint, in prompt order. Each list is least important first, and the prompt's end is
-# weighed most by Whisper, so the user's own vocabulary comes last.
-KINDS = ("places", "codes", "corrections", "learned", "vocabulary")
+# weighed most by Whisper, so the user's own vocabulary comes last, right after the units of this call.
+KINDS = ("places", "codes", "corrections", "learned", "talkers", "vocabulary")
 # Characters of the hint list Whisper reads (worker.PROMPT_LIMIT: about 224 tokens).
 PROMPT_CHARS = 600
 # Each kind's share of those 600 characters, counting the ", " after each term. A kind keeps its share
@@ -56,7 +60,19 @@ PROMPT_CHARS = 600
 # Vocabulary gets the largest share because the user wrote it; places come next, as street names are the
 # error most of the fixing work is for. Starting values, to be checked on the frozen reference set
 # (docs/plans/E2-accuracy.md, A5).
-SHARES = {"places": 160, "codes": 60, "corrections": 80, "learned": 110, "vocabulary": 190}
+# Talkers (T27, 2026-12-19): the call sign of the unit talking and of the units heard on the talkgroup in
+# the last minutes, about 6 characters each with the ", ": 50 is the talker and 5-7 others. Its share is
+# taken from learned (30: the units in that list are the talkgroup's most heard of the month, and the
+# talkers list now names the ones on the air right now) and from vocabulary (20, its largest share: one or
+# two of its first lines when the list is full). A call with no talker hints (radio ID 0 and no alias, on
+# a talkgroup with no unit heard lately) gives the share back, so its list is the one it had before.
+SHARES = {"places": 160, "codes": 60, "corrections": 80, "learned": 80, "talkers": 50, "vocabulary": 170}
+TALKERS_FROM = {"learned": 30, "vocabulary": 20}
+# Units heard on the call's talkgroup this recently are talkers' hints, at most this many, newest first.
+RECENT_TALKER_MINUTES = 10
+MAX_TALKERS = 8
+# A call sign of two numbers ("17-81", "1781", "27 4"): the codes list's form when it knows the unit.
+TWO_NUMBERS = re.compile(r"(\d{2})[- ]?(\d{1,2})")
 
 
 def place_names(label: str | None) -> list[str]:
@@ -104,9 +120,42 @@ def once_each(terms: list[str]) -> list[str]:
     return [t for i, t in enumerate(terms) if last[t.lower()] == i]
 
 
+# A sign speakers.py learned for a radio ID is hinted only once heard this often, so one mishearing fed back
+# to Whisper can't make itself stick (T27 review F2).
+LEARNED_SIGN_TIMES = 2
+
+
+def call_sign(alias: str | None, source: str | None = None) -> bool:
+    """Whether a talker alias is a call sign, as speakers.py reads them ("1783", "17-81", "Medic 27"):
+    not a name ("County", "Dispatch"), not "0" (no radio ID) and not the radio ID itself."""
+    from .speakers import _SIGN, NOT_A_SIGN
+    alias = (alias or "").strip()
+    return bool(alias.strip("0")) and alias != (source or "").strip() and not NOT_A_SIGN.match(alias) \
+        and re.fullmatch(_SIGN, alias, re.IGNORECASE) is not None
+
+
+def written(sign: str, codebook=None, context=()) -> str:
+    """A call sign as the hint list writes it: one codes.csv knows as a unit on this talkgroup as the
+    codes list writes it, its numbers together ("17-81" -> "1781", as the unit board and the call log
+    labels have it); a unit word as Whisper writes it ("medic 27", "MEDIC 27" -> "Medic 27", "ems 15" ->
+    "EMS 15"); else as it was."""
+    sign = " ".join(sign.split())
+    match = TWO_NUMBERS.fullmatch(sign)
+    if match and codebook is not None:
+        joined = match.group(1) + match.group(2)
+        if any(item.get("kind") == "unit" and item.get("code") == joined
+               for item in codebook.annotate(joined, *context)):
+            return joined
+    word, _, rest = sign.partition(" ")
+    if rest and word.isalpha():
+        word = word.lower()
+        return f"{SPELLED.get(word, word.upper() if word == 'ems' else word.title())} {rest}"
+    return sign
+
+
 # Short names for the log line (HintList.summary).
 LOG_NAMES = {"places": "places", "codes": "codes", "corrections": "fixes", "learned": "learned",
-             "vocabulary": "vocab"}
+             "talkers": "talkers", "vocabulary": "vocab"}
 
 
 @dataclass
@@ -118,7 +167,7 @@ class HintList:
     offered: dict[str, int]
 
     def summary(self) -> str:
-        """Short, for the log: "hints 598: places 10/25 codes 8/15 fixes 10/21 learned 6 vocab 23/36"
+        """Short, for the log: "hints 598: places 10/25 codes 8/15 fixes 10/21 learned 6 talkers 3 vocab 23/36"
         (characters, then per kind kept/offered). A kind with nothing cut shows one number; a kind that
         offered nothing is left out."""
         parts = [f"{LOG_NAMES[kind]} {self.kept[kind]}" + (f"/{self.offered[kind]}" if self.kept[kind] < self.offered[kind]
@@ -131,8 +180,17 @@ class HintList:
         log.debug("Call %s hints: %s", call_id, ", ".join(self.terms))
 
 
+def shares(talkers: bool) -> dict[str, int]:
+    """Each kind's share (SHARES). Without talker hints their share goes back where it was taken from."""
+    if talkers:
+        return dict(SHARES)
+    given_back = {kind: SHARES[kind] + TALKERS_FROM.get(kind, 0) for kind in KINDS}
+    given_back["talkers"] = 0
+    return given_back
+
+
 def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
-              limit: int = PROMPT_CHARS) -> HintList:
+              limit: int = PROMPT_CHARS, talkers=()) -> HintList:
     """The hint list for one call, at most limit characters once joined with ", ". Each list is least
     important first. Each kind gets its share (SHARES, scaled to limit), taken from the end of its list;
     room left over then goes to the kinds still waiting, from the prompt's end backwards (vocabulary
@@ -144,7 +202,7 @@ def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
     When every term fits, the list is the one the service sent before the shares: each term once, at its
     last place and as spelled there (worker.prompt_terms)."""
     lists = {"places": list(places), "codes": list(codes), "corrections": list(corrections),
-             "learned": list(learned), "vocabulary": list(vocabulary)}
+             "learned": list(learned), "talkers": list(talkers), "vocabulary": list(vocabulary)}
     offered = {kind: {t.lower() for t in lists[kind]} for kind in KINDS}
     every = once_each([t for kind in KINDS for t in lists[kind]])
     if len(", ".join(every)) <= limit:
@@ -172,12 +230,13 @@ def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
 
     # The last term has no ", " after it.
     room = limit + 2
-    total = sum(SHARES.values())
+    share = shares(bool(lists["talkers"]))
+    total = sum(share.values())
     used = 0
     # The shares add up to at most limit, so the order of this first round changes only which list keeps a
     # term that is in two.
     for kind in reversed(KINDS):
-        used += take(kind, min(SHARES[kind] * limit // total, room - used))
+        used += take(kind, min(share[kind] * limit // total, room - used))
     for kind in reversed(KINDS):
         used += take(kind, room - used)
     terms = [t for kind in KINDS for t in reversed(picked[kind])]
@@ -218,6 +277,53 @@ class LearnedHints:
         heard = history["places"].get(talkgroup, []) + history["units"].get(talkgroup, [])
         everywhere = history["places"].get("", []) + history["units"].get("", [])
         return list(reversed(fit(active + heard + everywhere, self.config.prompt_chars)))
+
+    def talkers(self, call: dict | None, codebook=None) -> list[str]:
+        """The units of this call, least important first like the other lists: the units heard on its
+        talkgroup in the last RECENT_TALKER_MINUTES (newest last), then the unit talking.
+        A unit's call sign is its SDRTrunk talker alias when that looks like a call sign ("1783", not
+        "County" or a radio ID), else the sign speakers.py learned for its radio ID. Signs codes.csv knows
+        (codebook) are written its way ("17-81" -> "1781"). Empty with nothing to go on."""
+        if not self.config.enabled or not call:
+            return []
+        when = call.get("call_time") or time.time()
+        talker = (str(call.get("source") or "").strip(), str(call.get("talker_alias") or "").strip())
+        context = (call.get("talkgroup_label"), call.get("talkgroup_group"))
+        heard = [talker]
+        learned = {}
+        conn = self._connect()
+        try:
+            if conn is not None and call.get("talkgroup"):
+                # "+talkgroup": through the call_time index, so only the last minutes' calls are read
+                # (by the talkgroup index it would be all of a busy talkgroup's calls).
+                heard += [(str(row["source"] or "").strip(), str(row["talker_alias"] or "").strip())
+                          for row in conn.execute(
+                              "SELECT source, talker_alias, MAX(call_time) AS heard FROM calls "
+                              "WHERE call_time >= ? AND call_time <= ? AND +talkgroup = ? AND id != ? "
+                              "AND (COALESCE(source, '') NOT IN ('', '0') OR COALESCE(talker_alias, '') != '') "
+                              "GROUP BY source, talker_alias ORDER BY heard DESC LIMIT ?",
+                              (when - RECENT_TALKER_MINUTES * 60, when, str(call["talkgroup"]),
+                               call.get("id") if call.get("id") is not None else -1, MAX_TALKERS * 2))]
+            if conn is not None:
+                from .speakers import learned_signs
+                learned = learned_signs(conn, [source for source, alias in heard if not call_sign(alias, source)],
+                                        min_times=LEARNED_SIGN_TIMES)
+        except sqlite3.Error as e:
+            log.warning("Could not read the talkers' call signs from the call log: %s", e)
+        finally:
+            if conn is not None:
+                conn.close()
+        from .speakers import sign_key
+        found, keys = [], set()
+        for source, alias in heard:
+            sign = alias if call_sign(alias, source) else learned.get(source)
+            if not sign:
+                continue
+            sign = written(sign, codebook, context)
+            if sign_key(sign) not in keys and len(found) < MAX_TALKERS:
+                keys.add(sign_key(sign))
+                found.append(sign)
+        return list(reversed(found))
 
     def active(self, when: float) -> list[str]:
         """Places and units of incidents with a placed call in the last active_minutes, the newest

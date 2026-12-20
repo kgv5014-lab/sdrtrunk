@@ -5,7 +5,9 @@ import logging
 from sdrtrunk_transcriber.codes import CodeBook
 from sdrtrunk_transcriber.config import Config, HintsConfig
 from sdrtrunk_transcriber.db import Database
-from sdrtrunk_transcriber.hints import LearnedHints, fit, place_names, share_out, unit_names
+from sdrtrunk_transcriber.hints import (PROMPT_CHARS, SHARES, LearnedHints, call_sign, fit, place_names, share_out,
+                                        shares, unit_names, written)
+from sdrtrunk_transcriber.speakers import SCHEMA as SPEAKERS_SCHEMA, SpeakerBook, learned_signs
 from sdrtrunk_transcriber.worker import TranscriptionWorker, prompt_terms
 
 NOW = 1_800_000_000
@@ -174,7 +176,8 @@ def test_nothing_is_cut_when_the_lists_fit():
     held = share_out(**lists)
     assert held.terms == prompt_terms(*lists.values())
     assert held.terms == [t for terms in lists.values() for t in terms if t != "Aster 3 Lane"]
-    assert held.kept == held.offered == {"places": 8, "codes": 10, "corrections": 5, "learned": 5, "vocabulary": 6}
+    assert held.kept == held.offered == {"places": 8, "codes": 10, "corrections": 5, "learned": 5, "talkers": 0,
+                                         "vocabulary": 6}
     assert "/" not in held.summary()
 
 
@@ -285,3 +288,204 @@ def test_the_log_line_is_short():
     held = share_out(places=streets(250), codes=codes(400), corrections=fixes(900), learned=units(150),
                      vocabulary=vocabulary(2000))
     assert len(f"Call 1234567 {held.summary()}") <= 90
+
+
+# Hints from the talker (T27). Radio IDs, aliases and call signs are invented.
+TALKER_TG = "11007"
+
+
+def add_talk(db, when, source="0", alias=None, talkgroup=TALKER_TG):
+    call_id = db.insert_call({"call_time": when, "received_at": when, "talkgroup": talkgroup,
+                              "talkgroup_label": "Co PD S1 Patch", "source": source, "talker_alias": alias,
+                              "audio_path": "x.mp3"})
+    return db.get_call(call_id)
+
+
+def learn(db, source, sign):
+    with db._lock:
+        db._conn.executescript(SPEAKERS_SCHEMA)
+        db._conn.execute("INSERT INTO radio_units (source, unit, shown, times, last_seen) VALUES (?, ?, ?, 2, ?)",
+                         (source, sign.replace("-", ""), sign, NOW))
+        db._conn.commit()
+
+
+def test_which_aliases_are_call_signs():
+    for alias in ("1783", "17-81", "Medic 27", "Engine 2011", "46"):
+        assert call_sign(alias, "1117083"), alias
+    for alias in ("County", "Dispatch", "Northampton County", "1117083", "10-4", "", None, "13:46"):
+        assert not call_sign(alias, "1117083"), alias
+    # An alias that is only the radio ID is no call sign, however short.
+    assert not call_sign("4021", "4021")
+
+
+def test_the_talking_unit_comes_from_its_alias_or_its_learned_sign(tmp_path):
+    db = Database(tmp_path / "calls.db")
+    learn(db, "1117090", "17-90")
+    hints = LearnedHints(tmp_path / "calls.db", HintsConfig())
+    # Each call on a talkgroup of its own, so only the talker counts.
+    # The From column's "1783 (1117083)": alias 1783, radio ID 1117083.
+    assert hints.talkers(add_talk(db, NOW, "1117083", "1783", talkgroup="1")) == ["1783"]
+    # A name or the radio ID as alias: the sign speakers.py learned for the radio ID.
+    assert hints.talkers(add_talk(db, NOW, "1117090", "County", talkgroup="2")) == ["17-90"]
+    assert hints.talkers(add_talk(db, NOW, "1117090", "1117090", talkgroup="3")) == ["17-90"]
+    assert hints.talkers(add_talk(db, NOW, "1117090", None, talkgroup="4")) == ["17-90"]
+    # Nothing learned for the radio ID and no call-sign alias, or radio ID 0 and no alias: nothing.
+    assert hints.talkers(add_talk(db, NOW, "1117099", "Dispatch", talkgroup="5")) == []
+    assert hints.talkers(add_talk(db, NOW, "0", None, talkgroup="6")) == []
+    assert hints.talkers(add_talk(db, NOW, "", "County", talkgroup="7")) == []
+    # Off with the other learned hints, and nothing without a call.
+    off = LearnedHints(tmp_path / "calls.db", HintsConfig(enabled=False))
+    assert off.talkers(add_talk(db, NOW, "1117083", "1783", talkgroup="8")) == []
+    assert hints.talkers(None) == []
+    # No call log yet: the alias still counts.
+    assert LearnedHints(tmp_path / "missing.db", HintsConfig()).talkers(
+        {"source": "1117083", "talker_alias": "1783", "talkgroup": TALKER_TG, "call_time": NOW}) == ["1783"]
+
+
+def test_units_heard_lately_on_the_talkgroup_follow(tmp_path):
+    db = Database(tmp_path / "calls.db")
+    learn(db, "1117046", "17-46")
+    add_talk(db, NOW - 20 * 60, "1117050", "1750")              # too long ago
+    add_talk(db, NOW - 8 * 60, "1117046", None)                 # learned sign only
+    add_talk(db, NOW - 6 * 60, "0", "Medic 27")                 # alias without a radio ID
+    add_talk(db, NOW - 5 * 60, "1117060", "1760", talkgroup="11002")   # another talkgroup
+    add_talk(db, NOW - 4 * 60, "0", None)                       # nothing to go on
+    add_talk(db, NOW - 3 * 60, "1117083", "1783")               # the talker itself, earlier: once
+    add_talk(db, NOW - 2 * 60, "1117081", "County")             # a name, nothing learned: left out
+    add_talk(db, NOW - 60, "1117046", None)                     # heard again: once, as its newest
+    add_talk(db, NOW + 60, "1117070", "1770")                   # after the call
+    call = add_talk(db, NOW, "1117083", "1783")
+    hints = LearnedHints(tmp_path / "calls.db", HintsConfig())
+    # Least important first, like the other lists: the talker last, then the newest unit heard.
+    assert hints.talkers(call) == ["Medic 27", "17-46", "1783"]
+    # A call with radio ID 0 and no alias still gets the talkgroup's recent units.
+    assert hints.talkers(add_talk(db, NOW, "0", None)) == ["Medic 27", "17-46", "1783"]
+    # A quiet talkgroup: nothing.
+    assert hints.talkers(add_talk(db, NOW, "0", None, talkgroup="11099")) == []
+
+
+def test_at_most_a_few_recent_talkers(tmp_path):
+    db = Database(tmp_path / "calls.db")
+    for i in range(20):
+        add_talk(db, NOW - 300 + i, f"11171{i:02d}", f"17{i + 10}")
+    terms = LearnedHints(tmp_path / "calls.db", HintsConfig()).talkers(add_talk(db, NOW, "1117083", "1783"))
+    assert terms == ["1723", "1724", "1725", "1726", "1727", "1728", "1729", "1783"]
+
+
+def test_units_codes_csv_knows_are_written_its_way(tmp_path):
+    path = tmp_path / "codes.csv"
+    path.write_text("type,code,meaning,applies_to,prompt\n"
+                    "unit-suffix,81-89,Ambulance,ems,\n"
+                    "station,17,Bushkill Fire,fire-ems,\n"
+                    "police-esn,27,Palmer Twp PD,police,\n", encoding="utf-8")
+    book = CodeBook(path)
+    assert written("17-81", book, ("Norco Ops 1", None)) == "1781"
+    assert written("17 81", book, ("Norco Ops 1", None)) == "1781"
+    assert written("27-4", book, ("Co PD S1 Patch", None)) == "274"
+    # Not a unit codes.csv knows (station 55), or no codes list: as heard.
+    assert written("55-81", book, ("Norco Ops 1", None)) == "55-81"
+    assert written("17-81") == "17-81"
+    assert written("medic 27") == "Medic 27" and written("ems 15") == "EMS 15"
+    assert written("ENGINE 12") == "Engine 12" and written("EMS 15") == "EMS 15"
+    assert written("Medic 27", book) == "Medic 27"
+
+    db = Database(tmp_path / "calls.db")
+    learn(db, "1117081", "17-81")
+    call = add_talk(db, NOW, "1117081", None)
+    call["talkgroup_label"] = "Norco Ops 1"
+    assert LearnedHints(tmp_path / "calls.db", HintsConfig()).talkers(call, book) == ["1781"]
+
+
+def test_learned_signs_only_reads(tmp_path):
+    db = Database(tmp_path / "calls.db")
+    # Before speakers.py made its table: nothing, no error.
+    assert learned_signs(db._conn, ["1117083"]) == {}
+    learn(db, "1117083", "17-83")
+    assert learned_signs(db._conn, ["1117083", " 1117083 ", "0", "", None, "1117099"]) == {"1117083": "17-83"}
+    assert SpeakerBook(db)._learned("1117083") == "17-83"
+
+
+def test_the_talkers_share_is_given_back_when_there_are_none():
+    assert sum(SHARES.values()) == PROMPT_CHARS == sum(shares(False).values())
+    # Without talkers the shares are T5's.
+    assert shares(False) == {"places": 160, "codes": 60, "corrections": 80, "learned": 110, "talkers": 0,
+                             "vocabulary": 190}
+    # The lists of T5, cut as they were then (kept counts from master's hints.py, 2026-12-19).
+    for lists, limit, kept in [
+            (dict(places=streets(25), codes=codes(15), corrections=fixes(21), learned=units(12),
+                  vocabulary=vocabulary(36)), 600,
+             {"places": 10, "codes": 9, "corrections": 6, "learned": 9, "vocabulary": 26}),
+            (dict(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
+                  vocabulary=vocabulary(120)), 300,
+             {"places": 5, "codes": 5, "corrections": 3, "learned": 4, "vocabulary": 12}),
+            (dict(places=streets(250), codes=codes(400), corrections=fixes(900), learned=units(150),
+                  vocabulary=vocabulary(2000)), 600,
+             {"places": 10, "codes": 7, "corrections": 6, "learned": 9, "vocabulary": 20})]:
+        held = share_out(**lists, limit=limit)
+        assert held.kept == {**kept, "talkers": 0}
+        assert held.terms == [t for kind in ("places", "codes", "corrections", "learned", "vocabulary")
+                              for t in lists[kind][len(lists[kind]) - kept[kind]:]]
+        assert "talkers" not in held.summary()
+
+
+def test_talkers_keep_their_share_in_a_full_list():
+    talkers = ["Medic 27", "1746", "1750", "1760", "1770", "1783"]
+    held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
+                     vocabulary=vocabulary(120), talkers=talkers)
+    assert len(", ".join(held.terms)) <= 600
+    assert held.kept["talkers"] == 6
+    # Right before the vocabulary, the talker last of them.
+    at = held.terms.index("1783")
+    assert held.terms[at - 5:at + 1] == talkers and held.terms[at + 1].startswith("Tac ")
+    assert " talkers 6 vocab " in held.summary()
+    # A long talkers list is cut to its share like the others, keeping the talker.
+    many = [f"Engine {200 + i}" for i in range(30)] + ["1783"]
+    held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
+                     vocabulary=vocabulary(120), talkers=many)
+    assert len(", ".join(held.terms)) <= 600
+    assert "1783" in held.terms and 0 < held.kept["talkers"] < 31
+    assert f"talkers {held.kept['talkers']}/31" in held.summary()
+
+
+def test_the_service_puts_the_talker_in_the_hint_list(tmp_path, caplog):
+    config = Config()
+    config.base_dir = tmp_path
+    (tmp_path / "vocabulary.txt").write_text("\n".join(vocabulary(120)) + "\n", encoding="utf-8")
+    db = Database(tmp_path / "calls.db")
+    learn(db, "1117046", "1746")
+    add_talk(db, NOW - 120, "1117046", None)
+    worker = TranscriptionWorker(config, db, None, CodeBook(None), hints=LearnedHints(tmp_path / "calls.db", config.hints))
+    call = add_talk(db, NOW, "1117083", "1783")
+    with caplog.at_level(logging.INFO, logger="sdrtrunk_transcriber.hints"):
+        terms = worker.prompt_terms("Co PD S1 Patch", None, call=call)
+    assert len(", ".join(terms)) <= 600
+    at = terms.index("1783")
+    assert terms[at - 1] == "1746" and terms[at + 1].startswith("Tac ")
+    line = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO and r.getMessage().startswith("Call ")][-1]
+    assert line.startswith(f"Call {call['id']} hints ") and " talkers 2 vocab " in line
+
+    # Radio ID 0, no alias, on a talkgroup with nobody heard lately: exactly the list without talkers.
+    quiet = add_talk(db, NOW, "0", None, talkgroup="11099")
+    before = share_out(worker.placebook.prompt_terms("Co PD S1 Patch", None), worker.codebook.prompt_terms(),
+                       worker.corrections.prompt_terms(), worker.hints.terms("11099", NOW), worker.vocabulary,
+                       limit=600)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="sdrtrunk_transcriber.hints"):
+        assert worker.prompt_terms("Co PD S1 Patch", None, call=quiet) == before.terms
+    assert caplog.records[-1].getMessage() == f"Call {quiet['id']} {before.summary()}"
+    assert "talkers" not in before.summary()
+
+
+def test_a_sign_heard_once_is_not_hinted_and_alias_zero_is_no_sign(tmp_path):
+    """T27 review F2, F3: a call sign speakers.py learned from one call isn't fed back to Whisper yet (one
+    mishearing could make itself stick); an alias of "0" (no radio ID) is not a call sign."""
+    db = Database(tmp_path / "calls.db")
+    with db._lock:
+        db._conn.executescript(SPEAKERS_SCHEMA)
+        db._conn.execute("INSERT INTO radio_units (source, unit, shown, times, last_seen) VALUES (?, ?, ?, 1, ?)",
+                         ("1117083", "1783", "17-83", NOW))
+        db._conn.commit()
+    assert learned_signs(db._conn, ["1117083"], min_times=2) == {}
+    assert learned_signs(db._conn, ["1117083"]) == {"1117083": "17-83"}
+    assert SpeakerBook(db)._learned("1117083") == "17-83"   # labels still use it, as before
+    assert not call_sign("0", "") and not call_sign("000", None) and call_sign("1783", "")

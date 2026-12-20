@@ -8,7 +8,7 @@
 #    update-installed-commit.txt next to this folder). If they are the same it asks before building again;
 #    otherwise it lists the changes since then and builds. The fetch, switch and fast-forward are in Sync-Branch
 #    (tools\update\update-decision.ps1).
-# 3. Builds SDRTrunk (gradlew runtimeZipCurrent). The old program is kept in sdrtrunk-previous-image
+# 3. Builds SDRTrunk (gradlew --no-daemon runtimeZipCurrent, so no Gradle helper stays running). The old program is kept in sdrtrunk-previous-image
 #    next to this folder and put back if the build fails.
 # 4. Copies the new transcriber files into the transcriber folder. Settings and data are never copied
 #    over: config.toml, vocabulary.txt, codes.csv, corrections.csv, places files, paging_tones.csv and the

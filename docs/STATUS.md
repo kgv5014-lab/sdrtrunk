@@ -98,7 +98,15 @@ Live since then:
 
 Left over: Gradle's daemon from the updater's build, elevated, about 450 MB, until its idle timeout (T28).
 
-## Merged, not yet deployed
+## Deployed 2026-12-19 22:30 (master 762d3eb6)
+
+The user ran `update-sdrtrunk-plus.bat` at 22:29. Checked 22:31-22:47 from the logs and the process list: tray
+icon started; transcriber started at once (T18); SDRTrunk started; all unelevated; no Gradle helper left (T28).
+SDRTrunk logged its diagnostics folder (T23): gc.log growing, flight recording pieces of about 12.8 MB every 7
+minutes, so the 500 MB cap keeps about the last 4.5 hours, not 2 days (README overstates; follow-up). Hint lines
+show `talkers 3` (T27). No upload failure in the first 17 minutes (33 earlier that day). Map version 8: re-placing
+282,369 calls from 2026-11-19, 41,144 done at 22:47, about 1 h 41 m left. 'Couldn't obtain MASTER GAIN' in SDRTrunk's
+log is old (1-5 a day since 2026-12-09), not from this update. Live since then:
 
 - T19 (2026-12-19): no call lost between SDRTrunk and the transcriber when an idle connection closes (10 to 70
   calls a day were lost).
@@ -121,6 +129,10 @@ Left over: Gradle's daemon from the updater's build, elevated, about 450 MB, unt
 - T27 (2026-12-19): Whisper's hint list now names the unit talking (from its SDRTrunk alias, or the call sign
   learned for its radio ID) and the units heard on the same talkgroup in the last 10 minutes.
 - T28 (2026-12-19): the updater's build leaves no admin Gradle helper (about 450 MB) running afterwards.
+
+## Merged, not yet deployed
+
+Nothing.
 
 ## Fixed 2026-12-15 (T10)
 

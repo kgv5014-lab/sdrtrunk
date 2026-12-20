@@ -588,7 +588,10 @@ Setting it up, once:
 
 If an alert didn't reach the phone, look in `transcriber.log` for the lines starting with `Phone alerts:`: for
 every alert they say what ntfy.sh and Bark answered (or why sending failed), naming the alert like
-`zone alert Ab12Cd34Ef56`, the same name the `Phone alert:` line for it ends with.
+`zone alert Ab12Cd34Ef56`, the same name the `Phone alert:` line for it ends with. If Bark says it took the
+alerts (`code 200`) but none appear in the Bark app's message history, open the Bark app once: Apple can change
+the address it uses to reach the phone, and Bark only tells its server the new one when the app is opened (this
+is what stopped Bark alerts from 2026-12-16 to 2026-12-20).
 
 ### Watch zones
 

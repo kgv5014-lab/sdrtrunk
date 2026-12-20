@@ -130,6 +130,14 @@ log is old (1-5 a day since 2026-12-09), not from this update. Live since then:
   learned for its radio ID) and the units heard on the same talkgroup in the last 10 minutes.
 - T28 (2026-12-19): the updater's build leaves no admin Gradle helper (about 450 MB) running afterwards.
 
+## Bark alerts stopped 2026-12-16 to 2026-12-20 (fixed by opening the Bark app)
+
+Bark's message history had no real alert after 2026-12-16 02:00, though the transcriber sent every alert and Bark's
+server answered success. Direct test pushes, then a replay of a real alert through bark_push with the live settings,
+arrived after the user opened Bark; the next real alert (13:32 Structure fire) arrived too. Likeliest cause: Bark's
+Apple registration had gone stale until the app was opened. README now says to open Bark if this happens again;
+T31 logs Bark's answer for every alert.
+
 ## Merged, not yet deployed
 
 - T31 (2026-12-20): every phone alert logs what Bark and ntfy.sh answered (transcriber.log, 'Phone alerts:').

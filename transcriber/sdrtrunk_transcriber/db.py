@@ -287,9 +287,11 @@ END;
 # 6: highway mile markers ("337.5 Route 22 East") placed (mileposts.py).
 # 7: the map's area grew north to Blue Mountain (Bangor, Pen Argyl, Wind Gap); "not found" lookups made
 #    with the old, smaller area are asked again.
+# 8: town clues (T22b): a street in several towns gets its town from a cross street, the units sent, a
+#    tone-out, the rest of the dispatch or a recent incident; the map notes how.
 # A bump is carried out by the map worker when it starts (MapWorker.start), for the last [map] rebuild_days
 # only, like any rebuild; older incidents stay as they were placed.
-MAP_VERSION = 7
+MAP_VERSION = 8
 
 # How hard each save waits for the disk (Database.__init__). NORMAL with WAL: safe against a crash of this
 # program; a Windows crash or power cut can lose the last moments of saves, without corrupting the file.

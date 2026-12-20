@@ -94,8 +94,9 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
 * SDRTrunk Plus: diagnostics, to find out what causes sample drops and stops. SDRTrunk keeps a `diagnostics` folder
   next to its `logs` folder (in the folder that the `Application Root:` line at the start of `sdrtrunk_app.log`
   names) with: `gc.log`, Java's memory
-  clean-up pauses (6 files of 20 MB at most); a flight recording to open in JDK Mission Control (the last 2 days, 500
-  MB at most, in the `jfr` folder while SDRTrunk runs, saved as `sdrtrunk-<date>-<time>.jfr` when it closes; the 2
+  clean-up pauses (6 files of 20 MB at most); a flight recording to open in JDK Mission Control (500 MB at most,
+  which on a busy 4-dongle PC is only the last 4 to 5 hours, about 13 MB every 7 minutes; it would keep up to 2 days
+  if it grew more slowly; in the `jfr` folder while SDRTrunk runs, saved as `sdrtrunk-<date>-<time>.jfr` when it closes; the 2
   newest from earlier runs are kept, so about 1.6 GB at most in all); and Java crash reports (`hs_err_pid*.log`,
   moved there when SDRTrunk starts again after a crash). The recording costs about 1% of the CPU. To turn the GC log
   and the recording off, set the `SDR_TRUNK_OPTS` variable (as described just above) to `-Dsdrtrunk.diagnostics=off`

@@ -786,7 +786,7 @@ class FakeMap:
 
 def test_undo_and_the_map(tmp_path):
     """Review F2: after an Undo, a call the map couldn't place is looked at again from the old text; a call
-    already on the map stays where it is (README: Remove from map on the map takes it off)."""
+    already on the map stays where it is (README: Not an incident under the call on the map takes it off)."""
     config = server_config(tmp_path, enabled=False)
     with TestClient(create_app(config, backend_factory=lambda _c: Hindsight())) as client:
         db = client.app.state.db

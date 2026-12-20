@@ -140,7 +140,8 @@ def test_edit_saves_learns_and_fixes_later_calls(tmp_path):
         assert client.app.state.worker.wait_idle()
         # Only the misheard words are learned; "street" was heard right and keeps Whisper's capitals
         assert client.get("/api/calls").json()[0]["transcript"] == "Engine 2311 to Nevin street"
-        assert backend.prompts[-1].endswith("Nevin")
+        # Right before the unit talking (the upload's talker alias, hints.py talkers), which comes last here.
+        assert backend.prompts[-1].split(", ")[-2:] == ["Nevin", "Engine 12"]
 
         assert client.get("/api/corrections").json()[0]["heard"] == "never mind"
         assert client.post("/api/corrections/forget", json={"heard": "never mind", "correct": "Nevin"}).status_code == 200

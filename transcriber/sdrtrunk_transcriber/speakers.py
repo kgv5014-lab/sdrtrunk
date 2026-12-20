@@ -20,6 +20,7 @@ the incident map, the unit board and the summaries.
 """
 
 import re
+import sqlite3
 import threading
 
 from .incidents import is_dispatch
@@ -87,6 +88,21 @@ CREATE TABLE IF NOT EXISTS radio_units (
 
 def has_radio_id(source) -> bool:
     return bool(source) and str(source).strip() not in ("", "0")
+
+
+def learned_signs(conn, sources) -> dict[str, str]:
+    """The call sign learned for each of these radio IDs, as heard ("17-81"): {radio ID: sign}. Only
+    reads, on any connection to the call log (hints.py asks before Whisper runs, on its own read-only one).
+    Radio IDs with no sign learned yet are left out, and so is everything before the table exists."""
+    sources = [s for s in dict.fromkeys(str(s).strip() for s in sources) if has_radio_id(s)]
+    if not sources:
+        return {}
+    try:
+        rows = conn.execute(f"SELECT source, shown FROM radio_units WHERE source IN ({', '.join('?' * len(sources))})",
+                            sources).fetchall()
+    except sqlite3.OperationalError:     # no radio_units table yet
+        return {}
+    return {row[0]: row[1] for row in rows}
 
 
 def sign_key(sign: str) -> str:
@@ -165,8 +181,7 @@ class SpeakerBook:
 
     def _learned(self, source: str) -> str | None:
         with self.db._lock:
-            row = self.db._conn.execute("SELECT shown FROM radio_units WHERE source = ?", (source,)).fetchone()
-        return row["shown"] if row else None
+            return learned_signs(self.db._conn, [source]).get(source)
 
     def _learn(self, source: str, sign: str, when):
         key = sign_key(sign)

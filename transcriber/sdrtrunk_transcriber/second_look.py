@@ -21,6 +21,11 @@ through the worker's lock, so Whisper never runs twice at once. It starts a try 
 is idle and no call has come in for quiet_seconds, and gives way between its tries: a live call waits at
 most for the one try already running.
 
+It can be worked without a restart (the tray icon and the call log, through /api/second-look): switched
+on or off, run now (a pass outside the night hours, with the same care and the same nightly max_calls),
+or paused until the next night. On/off and the pause are kept in data/second-look.json (SWITCH_FILE),
+which wins over [second_look] enabled; without that file config.toml decides.
+
 What was there before is kept in the call's second_look column, so the call log can Undo it; every version
 Whisper made is kept in call_versions. Run it by hand, without changing anything, to see what it would do:
 
@@ -34,7 +39,7 @@ import logging
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import audio, selfcheck
@@ -48,6 +53,11 @@ log = logging.getLogger(__name__)
 # How long the night loop waits between checks when there is nothing to do, and after a look.
 POLL_S = 60
 NEXT_S = 1
+# How often a pass started by hand (Run now) looks again while it waits for the radio to be quiet.
+WAIT_S = 5
+# In the data folder: the on/off switch and the pause set from the tray or the call log. Wins over
+# [second_look] enabled; delete it to go back to config.toml.
+SWITCH_FILE = "second-look.json"
 # How long to leave Ollama alone after it failed.
 OLLAMA_RETRY_S = 300
 # Columns put back by Undo. first_transcript is never changed by the second look (it is the live retry's).
@@ -200,6 +210,25 @@ def _versions(tries: list[dict], chosen: dict | None) -> list[dict]:
              "problems": "; ".join(t["problems"]) or None, "kept": t is chosen} for t in tries]
 
 
+def clock_time(when: float) -> str:
+    """A time of day as the tray and the call log show it: 1:05 AM."""
+    d = datetime.fromtimestamp(when)
+    return f"{d.hour % 12 or 12}:{d.minute:02d} {'AM' if d.hour < 12 else 'PM'}"
+
+
+class Refused(Exception):
+    """A control that can't be done now. The message says why, in words for the tray and the call log."""
+
+
+# What the status says for each state (the tray's menu line and the call log's status line).
+STATE_WORDS = {
+    "running": "looking at calls now",
+    "starting": "starting",
+    "waiting": "waiting for the transcriber to be idle and the radio quiet",
+    "none left": "no unsure calls left to look at",
+}
+
+
 class SecondLook:
     def __init__(self, config: Config, db, worker, session=None, clock=time.time):
         self.config = config
@@ -214,14 +243,165 @@ class SecondLook:
         self._ollama_down_until = 0.0
         # Called with the call id after a transcript was changed (speakers, map: what a hand fix gets).
         self.on_changed = None
+        # On/off and the pause set from the tray or the call log (wins over [second_look] enabled).
+        self.switch_path = config.data_path / SWITCH_FILE
         self._stop = threading.Event()
+        # Set by the controls so the loop looks again at once instead of after POLL_S.
+        self._wake = threading.Event()
         self._thread = threading.Thread(target=self._run, name="second-look", daemon=True)
+        # What the controls (web requests) and the loop both change.
+        self._lock = threading.Lock()
+        # One change of the switch file at a time (requests run on several threads).
+        self._switch_lock = threading.Lock()
+        # The night the counts are for (hours after midnight belong to the evening before), and its counts:
+        # max_calls is for the night, passes started with Run now included.
         self._night = None
         self._done_tonight = 0
         self._changed_tonight = 0
         self._said_unusable = False
+        self._said_bad_switch = False
+        self._in_window = False     # the last turn of the loop was inside the night hours
+        self._by_hand = False       # a pass started with Run now is going on
+        self._looking = False       # the loop's look is in hand: Off and Pause stop it before its next try
+        self._last_step = None      # what the last turn of the loop found (_step)
+        # The pass going on, or the last one: kind ("night" or "run now"), started, ended, looked, changed, end.
+        self._pass = None
 
-    # The night loop.
+    # On/off and pause (data/second-look.json).
+
+    def _read_switch(self) -> dict:
+        try:
+            found = json.loads(self.switch_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            found = None
+        if not isinstance(found, dict):
+            if not self._said_bad_switch:
+                self._said_bad_switch = True
+                log.warning("Second look: %s can't be read; config.toml decides", self.switch_path)
+            return {}
+        return found
+
+    def _write_switch(self, **changes):
+        """Sets or (with None) removes keys of the switch file. A file with nothing left in it is removed."""
+        with self._switch_lock:
+            switch = {k: v for k, v in {**self._read_switch(), **changes}.items() if v is not None and k != "note"}
+            if not switch:
+                self.switch_path.unlink(missing_ok=True)
+                return
+            switch["note"] = ("Set from the tray icon or the call log. It wins over [second_look] enabled in "
+                              "config.toml; delete this file to go back to config.toml.")
+            self.switch_path.parent.mkdir(parents=True, exist_ok=True)
+            part = self.switch_path.with_name(self.switch_path.name + ".part")
+            part.write_text(json.dumps(switch, indent=1) + "\n", encoding="utf-8")
+            part.replace(self.switch_path)
+
+    def switched(self) -> tuple[bool, str]:
+        """Whether it is on, and who said so: "override" (the switch file) or "config" ([second_look] enabled)."""
+        on = self._read_switch().get("on")
+        if isinstance(on, bool):
+            return on, "override"
+        return bool(self.settings.enabled), "config"
+
+    def is_on(self) -> bool:
+        return self.switched()[0]
+
+    def paused_until(self, now: float | None = None) -> float | None:
+        """When a pause set with Pause tonight ends, or None when not paused."""
+        until = self._read_switch().get("paused_until")
+        now = self.clock() if now is None else now
+        if isinstance(until, (int, float)) and not isinstance(until, bool) and until > now:
+            return float(until)
+        return None
+
+    @staticmethod
+    def _next_hour(after: float, hour: int) -> float:
+        """The first hour:00 on the clock later than after."""
+        d = datetime.fromtimestamp(after).replace(hour=hour % 24, minute=0, second=0, microsecond=0)
+        while d.timestamp() <= after:
+            d += timedelta(days=1)
+        return d.timestamp()
+
+    def pause_end(self, now: float) -> float:
+        """Pause tonight lasts until the start of the night after this one: the night going on, or the next
+        one when outside the hours."""
+        s = self.settings
+        if s.start_hour % 24 == s.end_hour % 24:
+            return self._next_hour(now, s.start_hour)
+        return self._next_hour(self._next_hour(now, s.end_hour), s.start_hour)
+
+    # The controls (/api/second-look): each takes effect at once, without a restart.
+
+    def set_on(self, on: bool) -> dict:
+        """Switches it on or off; kept in the switch file, so it holds after a restart. Off stops a pass
+        going on after the try in hand."""
+        self._write_switch(on=on)
+        log.info("Second look switched %s from the tray or the call log", "on" if on else "off")
+        if not on:
+            self._end_by_hand("switched off")
+        self._wake.set()
+        return self.status()
+
+    def pause(self) -> dict:
+        """No tries until the next night's start_hour. A pass going on stops after the try in hand."""
+        until = self.pause_end(self.clock())
+        self._write_switch(paused_until=int(until))
+        log.info("Second look paused until %s", datetime.fromtimestamp(until).strftime("%Y-%m-%d %H:%M"))
+        self._end_by_hand("paused")
+        self._wake.set()
+        return self.status()
+
+    def resume(self) -> dict:
+        """Ends a pause."""
+        if self.paused_until() is not None:
+            log.info("Second look: pause ended by hand")
+        self._write_switch(paused_until=None)
+        self._wake.set()
+        return self.status()
+
+    def run_now(self) -> dict:
+        """Starts a pass now, also outside the night hours, with the same care as the night: a try only while
+        the transcriber is idle and the radio quiet, giving way between tries, and the night's max_calls
+        counts these too. It ends when no calls are left, the most for the night is reached, or it is paused
+        or switched off. Ends a pause. Raises Refused when it can't start."""
+        now = self.clock()
+        if not self.is_on():
+            raise Refused("The second look is switched off. Switch it on first.")
+        why = self.unusable_reason()
+        if why:
+            raise Refused(why)
+        with self._lock:
+            self._roll_night(now)
+            done = self._done_tonight
+        if done >= self.settings.max_calls:
+            raise Refused(f"It already looked at {done} calls tonight, the most for one night (max_calls).")
+        if not self._candidates(now, 1):
+            raise Refused("No calls marked still unsure are waiting for a second look.")
+        if self.paused_until(now) is not None:
+            self._write_switch(paused_until=None)
+        with self._lock:
+            if not self._by_hand:
+                self._by_hand = True
+                self._last_step = None
+                self._pass = {"kind": "run now", "started": now, "ended": None, "looked": 0, "changed": 0,
+                              "end": None}
+                log.info("Second look: run now (asked from the tray or the call log)")
+        self._wake.set()
+        return self.status()
+
+    def _end_by_hand(self, why: str):
+        with self._lock:
+            if not self._by_hand:
+                return
+            self._by_hand = False
+            p = self._pass
+            if p and p["kind"] == "run now" and p["ended"] is None:
+                p["ended"], p["end"] = self.clock(), why
+                log.info("Second look run by hand ended (%s): %d calls looked at, %d changed", why, p["looked"],
+                         p["changed"])
+
+    # The loop.
 
     def start(self):
         self._thread.start()
@@ -229,6 +409,7 @@ class SecondLook:
     def stop(self, timeout: float = 20) -> bool:
         """Stops after the try in hand. True once the thread has ended."""
         self._stop.set()
+        self._wake.set()
         if self._thread.ident is None:
             return True
         self._thread.join(timeout)
@@ -246,28 +427,62 @@ class SecondLook:
         return now.hour >= start or now.hour < end
 
     def _run(self):
-        log.info("Second look: calls still unsure get another try between %d:00 and %d:00 (at most %d a night)",
+        on, why = self.switched()
+        log.info("Second look %s (%s): calls still unsure get another try between %d:00 and %d:00 (at most %d "
+                 "a night); the tray icon and the call log can switch it, run it now or pause it",
+                 "on" if on else "off", "config.toml" if why == "config" else SWITCH_FILE,
                  self.settings.start_hour, self.settings.end_hour, self.settings.max_calls)
         wait = POLL_S
-        while not self._stop.wait(wait):
+        while True:
+            self._wake.wait(wait)
+            self._wake.clear()
+            if self._stop.is_set():
+                return
             wait = POLL_S
             try:
-                if self.run_once():
+                if self._step() == "looked":
                     wait = NEXT_S
+                elif self._by_hand:
+                    wait = WAIT_S
             except Exception:
                 log.exception("Second look failed")
 
-    def _end_night(self):
-        if self._night is not None and self._done_tonight:
+    @staticmethod
+    def _night_of(now: float):
+        # Hours after midnight belong to the night that started the evening before.
+        local = datetime.fromtimestamp(now)
+        return datetime.fromtimestamp(now - (12 * 3600 if local.hour < 12 else 0)).date()
+
+    def _roll_night(self, now: float):
+        """New night, new counts (called holding _lock)."""
+        night = self._night_of(now)
+        if night != self._night:
+            self._night, self._done_tonight, self._changed_tonight = night, 0, 0
+
+    def _close_night(self, now: float):
+        """The night hours ended (called holding _lock)."""
+        if self._done_tonight:
             log.info("Second look tonight: %d calls looked at, %d changed", self._done_tonight, self._changed_tonight)
-        self._night, self._done_tonight, self._changed_tonight = None, 0, 0
+        p = self._pass
+        if p and p["kind"] == "night" and p["ended"] is None:
+            p["ended"], p["end"] = now, "night hours over"
+
+    def unusable_reason(self) -> str | None:
+        """Why it can't run, in words for the tray and the call log, or None."""
+        if self.worker.selfcheck is None:
+            return "It needs the self-check on ([self_check] enabled in config.toml)."
+        backend = self.worker.backend
+        if backend is None:
+            return "Whisper is still loading. Try again in a minute."
+        if not getattr(backend, "careful_retry", False):
+            return "It needs the faster-whisper backend (careful retries)."
+        return None
 
     def usable(self) -> bool:
         """The second look needs the self-check and a backend with careful retries (faster-whisper)."""
-        backend = self.worker.backend
-        if backend is None:
+        if self.worker.backend is None:
             return False
-        if self.worker.selfcheck is None or not getattr(backend, "careful_retry", False):
+        if self.unusable_reason():
             if not self._said_unusable:
                 self._said_unusable = True
                 log.warning("Second look needs [self_check] on and a backend with careful retries (faster-whisper); "
@@ -276,31 +491,55 @@ class SecondLook:
         return True
 
     def may_go(self) -> bool:
-        """Whether a Whisper try may start now: not stopping, the transcriber idle, the radio quiet."""
-        return (not self._stop.is_set() and self.worker.idle()
-                and time.monotonic() - self.worker.last_call_at >= self.settings.quiet_seconds)
+        """Whether a Whisper try may start now: not stopping, not switched off or paused meanwhile (for the
+        loop's looks), the transcriber idle, the radio quiet."""
+        if self._stop.is_set():
+            return False
+        if self._looking and (not self.is_on() or self.paused_until() is not None):
+            return False
+        return self.worker.idle() and time.monotonic() - self.worker.last_call_at >= self.settings.quiet_seconds
+
+    def _candidates(self, now: float, count: int) -> list[int]:
+        s = self.settings
+        return self.db.second_look_candidates(int(now - s.max_age_hours * 3600), int(now - s.min_age_minutes * 60),
+                                              count)
 
     def run_once(self) -> bool:
         """Gives one call a second look when it's time and the transcriber is free. True when it did."""
+        return self._step() == "looked"
+
+    def _step(self) -> str:
+        """One turn of the loop. Returns what it found: "looked" (one call had its look), "waiting" (the
+        transcriber busy or the radio not quiet, or a live call came in during the look), "off", "paused",
+        "outside hours", "cap" (max_calls for the night reached), "unusable" or "none left"."""
         now = self.clock()
-        local = datetime.fromtimestamp(now)
-        if not self.in_window(local):
-            self._end_night()
-            return False
-        # Hours after midnight belong to the night that started the evening before.
-        night = datetime.fromtimestamp(now - (12 * 3600 if local.hour < 12 else 0)).date()
-        if night != self._night:
-            self._end_night()
-            self._night = night
-        if self._done_tonight >= self.settings.max_calls:
-            return False
-        if not self.usable() or not self.may_go():
-            return False
-        since = int(now - self.settings.max_age_hours * 3600)
-        until = int(now - self.settings.min_age_minutes * 60)
-        ids = self.db.second_look_candidates(since, until, 1)
+        in_window = self.in_window(datetime.fromtimestamp(now))
+        with self._lock:
+            if self._in_window and not in_window:
+                self._close_night(now)
+            self._in_window = in_window
+            self._roll_night(now)
+            by_hand = self._by_hand
+            done = self._done_tonight
+        if not self.is_on():
+            return self._stepped("off", "switched off")
+        if self.paused_until(now) is not None:
+            return self._stepped("paused", "paused")
+        if not (by_hand or in_window):
+            return self._stepped("outside hours")
+        if done >= self.settings.max_calls:
+            return self._stepped("cap", "the most for one night reached")
+        if not self.usable():
+            return self._stepped("unusable", "can't run")
+        if not self.may_go():
+            return self._stepped("waiting")
+        ids = self._candidates(now, 1)
         if not ids:
-            return False
+            return self._stepped("none left", "no calls left")
+        with self._lock:
+            if self._pass is None or self._pass["ended"] is not None:
+                self._pass = {"kind": "night", "started": now, "ended": None, "looked": 0, "changed": 0, "end": None}
+            self._looking = True
         try:
             outcome = self.look(ids[0])
         except Exception:
@@ -309,13 +548,83 @@ class SecondLook:
             if call:
                 self._mark(call, True, {"skipped": "failed"})
             raise
+        finally:
+            self._looking = False
         if outcome.get("paused"):
-            return False
-        self._done_tonight += 1
+            return self._stepped("waiting")
+        with self._lock:
+            self._done_tonight += 1
+            self._pass["looked"] += 1
+            if outcome.get("changed"):
+                self._changed_tonight += 1
+                self._pass["changed"] += 1
         if outcome.get("changed"):
-            self._changed_tonight += 1
             log.info("Call %d second look (%s): %s -> %s", ids[0], outcome["how"], outcome["before"], outcome["after"])
-        return True
+        return self._stepped("looked")
+
+    def _stepped(self, state: str, ends_by_hand: str | None = None) -> str:
+        with self._lock:
+            self._last_step = state
+        if ends_by_hand:
+            self._end_by_hand(ends_by_hand)
+        return state
+
+    # What the tray and the call log show.
+
+    def status(self) -> dict:
+        now = self.clock()
+        on, why = self.switched()
+        until = self.paused_until(now)
+        in_window = self.in_window(datetime.fromtimestamp(now))
+        unusable = self.unusable_reason()
+        s = self.settings
+        with self._lock:
+            self._roll_night(now)
+            by_hand, looking, last = self._by_hand, self._looking, self._last_step
+            tonight = {"looked": self._done_tonight, "changed": self._changed_tonight, "most": s.max_calls}
+            last_pass = dict(self._pass) if self._pass else None
+        if not on:
+            state = "off"
+        elif unusable:
+            state = "unusable"
+        elif until is not None:
+            state = "paused"
+        elif looking:
+            state = "running"
+        elif by_hand or in_window:
+            if tonight["looked"] >= s.max_calls:
+                state = "cap"
+            else:
+                state = {"looked": "running", "waiting": "waiting", "none left": "none left"}.get(last, "starting")
+        else:
+            state = "outside hours"
+        next_start = None if in_window and until is None else (until or self._next_hour(now, s.start_hour))
+        if state == "unusable" and self.worker.backend is None:
+            doing = "waiting for Whisper to load"
+        elif state == "unusable":
+            doing = unusable[0].lower() + unusable[1:].rstrip(".")
+        elif state == "paused":
+            doing = f"paused until {clock_time(until)}"
+        elif state == "cap":
+            doing = f"done for tonight ({s.max_calls} calls, the most for one night)"
+        elif state == "outside hours":
+            doing = f"next pass at {clock_time(next_start)}"
+        else:
+            doing = STATE_WORDS.get(state, "")
+            if by_hand and state in ("running", "starting", "waiting"):
+                doing = "run now: " + doing
+        line = f"Second look {'on' if on else 'off'} ({'config.toml' if why == 'config' else 'set by hand'})"
+        if state != "off":
+            line += ": " + doing
+        if last_pass and (last_pass["looked"] or last_pass["ended"]):
+            line += (f". Last pass {clock_time(last_pass['started'])}: {last_pass['looked']} looked at, "
+                     f"{last_pass['changed']} changed")
+        can_run = (on and not unusable and not by_hand and not looking and tonight["looked"] < s.max_calls
+                   and not (in_window and until is None))
+        return {"available": True, "on": on, "why": why, "config_on": bool(s.enabled), "state": state,
+                "by_hand": by_hand, "paused_until": until, "in_hours": in_window,
+                "hours": f"{s.start_hour}:00-{s.end_hour}:00", "next_start": next_start, "tonight": tonight,
+                "last_pass": last_pass, "can_run": can_run, "line": line}
 
     # One call.
 

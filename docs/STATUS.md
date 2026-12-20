@@ -100,6 +100,9 @@ Left over: Gradle's daemon from the updater's build, elevated, about 450 MB, unt
 
 ## Merged, not yet deployed
 
+- T22b (2026-12-19): town clues. A street name in several towns gets its town from a cross street, the units
+  sent, a tone-out, the dispatch before or a recent incident; the map popup says how. Map version 8: the next
+  start re-places the last [map] rebuild_days of calls.
 - T20 (2026-12-19): the call log saves with synchronous=NORMAL (a Windows crash or power cut can lose the last
   seconds of saves); pages that refresh get 'nothing changed' with one tiny query (6 instead of 129 per refresh).
 - T21 (2026-12-19): the careful retry can't win by leaving out a street or unit; a learned fix applies from the
@@ -116,8 +119,8 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master + T27 + T20 + T21, 2026-12-19, live system running, BelowNormal): 849 tests, 849
-  passed, 0 failed, 106 s. Before: master + T27: 824 passed in 134 s. Before: master + T18 (2026-12-17): 810 passed in 1011 s (PC busy). Before: master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
+- **Transcriber** (master + T27 + T20 + T21 + T22b, 2026-12-19, live system running, BelowNormal): 877 tests,
+  877 passed, 0 failed, 57 s. Before: master + T27 + T20 + T21: 849 passed in 106 s. Before: master + T18 (2026-12-17): 810 passed in 1011 s (PC busy). Before: master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
 - **Java** (master + T16, 8bc30732, 2026-12-17, SDRTrunk not running, BelowNormal): `gradlew.bat test --no-daemon

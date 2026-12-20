@@ -55,6 +55,14 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
 * SDRTrunk Plus: one-click update. `update-sdrtrunk-plus.bat` builds SDRTrunk and installs the new transcriber
   files (see [Updating SDRTrunk and the transcriber](transcriber/README.md#updating-sdrtrunk-and-the-transcriber)).
   It ends with everything started again once (when boot-on.bat is in use) and the tray icon (the dot by the clock) running.
+* SDRTrunk Plus: View > Mute Aviation Audio. Turns the transcriber's Mute aviation switch on or off from the SDRTrunk
+  window (the same switch as the Listen page's button; see the transcriber manual). The check mark always shows what
+  plays on this PC. If the transcriber doesn't take the click, a short message says why (for example "the
+  transcriber is not running") and the check mark goes back. While the transcriber can't be reached, the menu item
+  says so: "Mute Aviation Audio (transcriber not running)", "(transcriber not answering)" or "(transcriber answered
+  with an error)". A failed mute changes nothing: start the transcriber and click again. A failed unmute plays
+  aviation audio on this PC anyway, so it is never stuck muted while the transcriber is down; when the transcriber
+  is back, its switch is used again (if it is still on there, aviation audio is muted again).
 * SDRTrunk Plus: faster channelizer. The channelizer (the step that splits each tuner's signal into channels) now
   does its main sum with the CPU's wide vector instructions (the Java Vector API) instead of the plain Java loop, on
   any CPU with 256-bit vectors (AVX2) or wider. It gives exactly the same output, bit for bit, and uses less CPU. Measured on

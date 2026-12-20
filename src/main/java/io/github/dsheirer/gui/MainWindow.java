@@ -175,6 +175,7 @@ public class MainWindow
     private ToolBar mToolBar;
     private MenuBar mMenuBar;
     private MenuBarAutoHide mMenuBarAutoHide;
+    private Alert mAviationMuteAlert;
     private final List<ButtonBase> mToolbarButtons = new ArrayList<>();
     private final WebServer mWebServer;
     private final DatabaseManager mDatabaseManager;
@@ -809,15 +810,43 @@ public class MainWindow
 
         //SDRTrunk Plus aviation mute: airport and helicopter calls are still recorded and transcribed, just not
         //played.  The switch is kept by the transcriber, so the Listen page, PC speakers and this menu always agree.
-        CheckMenuItem muteAviation = new CheckMenuItem("Mute Aviation Audio");
-        muteAviation.setSelected(io.github.dsheirer.audio.playback.AviationMute.isMuted());
+        //The check mark always shows what plays here, the text says when the transcriber can't be reached, and a
+        //click the transcriber didn't take is told in a dialog.
+        CheckMenuItem muteAviation = new CheckMenuItem(io.github.dsheirer.audio.playback.AviationMute.menuText());
+        Runnable showAviationMute = () -> {
+            muteAviation.setSelected(io.github.dsheirer.audio.playback.AviationMute.isMuted());
+            muteAviation.setText(io.github.dsheirer.audio.playback.AviationMute.menuText());
+        };
+        showAviationMute.run();
         muteAviation.setOnAction(event -> {
             boolean muted = muteAviation.isSelected();
-            ThreadPool.CACHED.submit(() -> io.github.dsheirer.audio.playback.AviationMute.set(
-                mSettings.getPagingSettings().getTranscriberUrl(), muted));
+            muteAviation.setDisable(true);
+            ThreadPool.CACHED.submit(() -> {
+                try
+                {
+                    io.github.dsheirer.audio.playback.AviationMute.set(
+                        mSettings.getPagingSettings().getTranscriberUrl(), muted).whenComplete((result, error) ->
+                        Platform.runLater(() -> {
+                            muteAviation.setDisable(false);
+                            showAviationMute.run();
+
+                            if(result != null && !result.ok())
+                            {
+                                showAviationMuteProblem(result.message());
+                            }
+                        }));
+                }
+                catch(Throwable t)
+                {
+                    mLog.warn("Aviation mute: couldn't switch", t);
+                    Platform.runLater(() -> {
+                        muteAviation.setDisable(false);
+                        showAviationMute.run();
+                    });
+                }
+            });
         });
-        io.github.dsheirer.audio.playback.AviationMute.addListener(() -> Platform.runLater(() ->
-            muteAviation.setSelected(io.github.dsheirer.audio.playback.AviationMute.isMuted())));
+        io.github.dsheirer.audio.playback.AviationMute.addListener(() -> Platform.runLater(showAviationMute));
 
         mCompactMenuItem.setAccelerator(COMPACT_VIEW_SHORTCUT);
         Menu view = new Menu("View", null, mCompactMenuItem, new SeparatorMenuItem(), mToolbarMenuItem,
@@ -1255,6 +1284,29 @@ public class MainWindow
         alert.setHeaderText(null);
         alert.initOwner(mStage);
         alert.show();
+    }
+
+    /**
+     * Tells the user that a View > Mute Aviation Audio click wasn't taken by the transcriber.  One dialog at a time:
+     * a new click's message replaces the shown one.  JavaFX thread only.
+     */
+    private void showAviationMuteProblem(String message)
+    {
+        if(mAviationMuteAlert == null)
+        {
+            mAviationMuteAlert = new Alert(Alert.AlertType.WARNING);
+            mAviationMuteAlert.setTitle(io.github.dsheirer.audio.playback.AviationMute.MENU_TEXT);
+            mAviationMuteAlert.setHeaderText(null);
+            mAviationMuteAlert.getDialogPane().setMinHeight(Region.USE_PREF_SIZE);
+            mAviationMuteAlert.initOwner(mStage);
+        }
+
+        mAviationMuteAlert.setContentText(message);
+
+        if(!mAviationMuteAlert.isShowing())
+        {
+            mAviationMuteAlert.show();
+        }
     }
 
     /**

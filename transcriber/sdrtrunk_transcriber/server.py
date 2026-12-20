@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -99,18 +100,111 @@ def _clip(value, length: int = 200) -> str | None:
     return value[:length] or None
 
 
-def _json_unless_unchanged(request: Request, data) -> Response:
-    """JSON with an ETag, or an empty 304 when the page already has this exact reply.
+class _Json:
+    """A JSON reply made once, with its ETag, to be sent again as long as nothing changed (_Answers)."""
 
-    The map and calls pages poll every few seconds; over a phone's data plan, sending the same
-    hundreds of kilobytes again each time is what makes them slow.
+    def __init__(self, data):
+        self.body = json.dumps(jsonable_encoder(data), separators=(",", ":"), ensure_ascii=False).encode()
+        self.etag = '"' + hashlib.sha1(self.body).hexdigest()[:20] + '"'
+
+    def respond(self, request: Request) -> Response:
+        """JSON with an ETag, or an empty 304 when the page already has this exact reply.
+
+        The map and calls pages poll every few seconds; over a phone's data plan, sending the same
+        hundreds of kilobytes again each time is what makes them slow.
+        """
+        headers = {"ETag": self.etag, "Cache-Control": "no-cache"}
+        if request.headers.get("if-none-match") == self.etag:
+            return Response(status_code=304, headers=headers)
+        return Response(self.body, media_type="application/json", headers=headers)
+
+
+def _json_unless_unchanged(request: Request, data) -> Response:
+    return _Json(data).respond(request)
+
+
+def _file_stamp(path: Path | None):
+    try:
+        found = path.stat() if path else None
+    except OSError:
+        return None
+    return (found.st_mtime_ns, found.st_size) if found else None
+
+
+class _Answers:
+    """The pages' answers, kept until anything they are made from may have changed.
+
+    Every open call log, map and aviation page asks every 5-10 seconds, and each answer was many queries
+    (holding the call log the transcriber needs) plus code labels for every call. Now an unchanged answer
+    costs one tiny query (Database.marker: rows written by this program, saves by another one) and a look at
+    the files the labels come from (codes.csv, places.csv). Any change throws every kept answer away, so an
+    answer is always the one the work would give now.
     """
-    body = json.dumps(jsonable_encoder(data), separators=(",", ":"), ensure_ascii=False).encode()
-    etag = '"' + hashlib.sha1(body).hexdigest()[:20] + '"'
-    headers = {"ETag": etag, "Cache-Control": "no-cache"}
-    if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers=headers)
-    return Response(body, media_type="application/json", headers=headers)
+
+    MAX_KEPT = 256   # a page whose question moves with the clock adds one each time; cleared well before a lot
+    # Code labels and highlights of single calls, kept across changes to the call log (a busy hour changes it
+    # between most refreshes): they depend only on the call's words, talkgroup and time, and the two files.
+    # About 1 ms of work per call; the map shows thousands.
+    MAX_LABELS = 10000
+
+    def __init__(self, db: Database, files=()):
+        self.db = db
+        self.files = list(files)
+        self._lock = threading.Lock()
+        self._stamp = None
+        self._kept: dict = {}
+        self._labels: dict = {}
+
+    def view(self) -> "_AnswersView":
+        """Read once per request, before any work: a write during the work leaves a newer stamp, so what
+        the work made is never kept as the answer for the newer state."""
+        files = tuple(_file_stamp(p) for p in self.files)
+        stamp = (self.db.marker(), files)
+        with self._lock:
+            if stamp != self._stamp:
+                if self._stamp is None or self._stamp[1] != files:
+                    self._labels = {}
+                self._stamp, self._kept = stamp, {}
+        return _AnswersView(self, stamp)
+
+
+class _AnswersView:
+    def __init__(self, answers: _Answers, stamp):
+        self.answers, self.stamp = answers, stamp
+
+    def _label(self, key, make):
+        labels = self.answers._labels
+        found = labels.get(key)
+        if found is None:
+            found = make()
+            if len(labels) >= self.answers.MAX_LABELS:
+                labels.clear()
+            labels[key] = found
+        return found
+
+    def codes(self, codebook: CodeBook, call: dict) -> list[dict]:
+        """codebook.annotate for a call. Keyed by the files' stamp too, so a label worked out while
+        codes.csv was being changed is never used for the new list."""
+        key = ("codes", self.stamp[1], call["transcript"], call["talkgroup_label"], call["talkgroup_group"],
+               call.get("call_time"))
+        return self._label(key, lambda: codebook.annotate(call["transcript"], call["talkgroup_label"],
+                                                          call["talkgroup_group"], call_time=call.get("call_time")))
+
+    def highlights(self, text: str | None):
+        return self._label(("highlights", text), lambda: highlights(text))
+
+    def get(self, key, make):
+        answers = self.answers
+        with answers._lock:
+            if answers._stamp == self.stamp and key in answers._kept:
+                return answers._kept[key]
+        value = make()
+        with answers._lock:
+            if answers._stamp == self.stamp:
+                if len(answers._kept) >= answers.MAX_KEPT:
+                    answers._kept.clear()
+                answers._kept[key] = value
+        return value
 
 
 class _CompressText:
@@ -286,6 +380,8 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
             recordings.start()
         worker.start()
         app.state.db = db
+        # Code labels are worked out from codes.csv and places.csv (house numbers) on every answer.
+        app.state.answers = _Answers(db, [codebook.path, placebook.path])
         app.state.worker = worker
         app.state.progress = progress
         app.state.codebook = codebook
@@ -463,7 +559,8 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
     @app.get("/api/pages")
     def list_pages(request: Request, since: float | None = None, until: float | None = None, q: str = "",
                    limit: int = 200):
-        return request.app.state.db.pages(since, until, q, limit)
+        return request.app.state.answers.view().get(
+            ("pages", since, until, q, limit), lambda: request.app.state.db.pages(since, until, q, limit))
 
     @app.get("/api/scan-focus")
     def scan_focus(request: Request):
@@ -495,22 +592,27 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
     @app.get("/api/calls")
     def list_calls(request: Request, q: str = "", talkgroup: str = "", source: str = "",
                    before_id: int | None = None, limit: int = 100):
-        calls = request.app.state.db.search(q, talkgroup, source, before_id, limit)
-        _aircraft_of(calls)
-        codebook = request.app.state.codebook
-        # Labels are worked out on every read, so edits to codes.csv apply to old calls too.
-        for call in calls:
-            call["codes"] = codebook.annotate(call["transcript"], call["talkgroup_label"],
-                                              call["talkgroup_group"], call_time=call.get("call_time"))
-        if request.app.state.map_worker:
-            # Which incident on the map each call is in, for the dashboard's "Show on map".
+        def make():
+            db = request.app.state.db
+            calls = db.search(q, talkgroup, source, before_id, limit)
+            _aircraft_of(calls)
+            codebook = request.app.state.codebook
+            # Labels follow codes.csv, so edits to it apply to old calls too (_Answers).
             for call in calls:
-                call["incident_id"] = request.app.state.db.incident_of_call(call["id"])
-        if request.app.state.summarizer:
-            summaries = request.app.state.db.summaries("call", [call["id"] for call in calls])
-            for call in calls:
-                attach_summary(summaries, call)
-        return _json_unless_unchanged(request, calls)
+                call["codes"] = answers.codes(codebook, call)
+            if request.app.state.map_worker:
+                # Which incident on the map each call is in, for the dashboard's "Show on map".
+                incidents = db.incidents_of_calls([call["id"] for call in calls])
+                for call in calls:
+                    call["incident_id"] = incidents.get(call["id"])
+            if request.app.state.summarizer:
+                summaries = db.summaries("call", [call["id"] for call in calls])
+                for call in calls:
+                    attach_summary(summaries, call)
+            return _Json(calls)
+
+        answers = request.app.state.answers.view()
+        return answers.get(("calls", q, talkgroup, source, before_id, limit), make).respond(request)
 
     def _aircraft_of(calls: list[dict]):
         for call in calls:
@@ -524,14 +626,18 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
     def list_aviation_calls(request: Request, q: str = "", talkgroup: str = "", before_id: int | None = None,
                             limit: int = 100):
         """Calls on the airport and helicopter channels, newest first, with the aircraft each was matched to."""
-        calls = request.app.state.db.search(q, talkgroup, "", before_id, limit, aviation=True)
-        _aircraft_of(calls)
-        emergency = request.app.state.aviation
-        for call in calls:
-            call["emergency"] = bool(emergency and emergency.urgent(call))
-        return _json_unless_unchanged(request, {
-            "enabled": request.app.state.aviation is not None, "adsb": request.app.state.aircraft is not None,
-            "adsb_map_url": tar1090_url(config), "calls": calls})
+        def make():
+            calls = request.app.state.db.search(q, talkgroup, "", before_id, limit, aviation=True)
+            _aircraft_of(calls)
+            emergency = request.app.state.aviation
+            for call in calls:
+                call["emergency"] = bool(emergency and emergency.urgent(call))
+            return _Json({
+                "enabled": request.app.state.aviation is not None, "adsb": request.app.state.aircraft is not None,
+                "adsb_map_url": tar1090_url(config), "calls": calls})
+
+        answers = request.app.state.answers.view()
+        return answers.get(("aviation", q, talkgroup, before_id, limit), make).respond(request)
 
     @app.post("/api/calls/{call_id}/transcript")
     async def correct_transcript(request: Request, call_id: int):
@@ -812,34 +918,46 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
                        hidden: bool = False, limit: int = 300):
         _map_worker(request)
         db = request.app.state.db
-        codebook = request.app.state.codebook
-        incidents = db.incidents(since, until, hidden, limit)
-        for incident in incidents:
-            for call in incident["calls"]:
-                call["codes"] = codebook.annotate(call["transcript"], call["talkgroup_label"],
-                                                  call["talkgroup_group"], call_time=call.get("call_time"))
-                call["highlights"] = highlights(call["transcript"])
-            # What the map colors and filters by: MVA first, since crashes go to every agency.
-            incident["type"] = "mva" if incident["nature"] == "MVA" else incident["category"] or "other"
-            # Police, fire and EMS working it, from the talkgroups and words of its calls.
-            incident["services"] = services_of(incident["calls"])
+        answers = request.app.state.answers.view()
+
+        def make(incidents):
+            codebook = request.app.state.codebook
+            ids = [incident["id"] for incident in incidents]
+            calls = db.incident_calls(ids)
             # Tone-outs just before the first call (pages carry no address, so this is by time only).
-            incident["pages"] = db.pages(incident["first_time"] - 600, incident["first_time"] + 60, limit=10)
-        # Medevac (and police) helicopters that came down near it, from the ADS-B receiver.
-        helicopters = incident_helicopters(db, [incident["id"] for incident in incidents],
-                                           config.aircraft.learn_landings)
-        for incident in incidents:
-            incident["helicopters"] = helicopters.get(incident["id"], [])
-        if request.app.state.summarizer:
-            summaries = db.summaries("incident", [incident["id"] for incident in incidents])
-            # What changed along the way ("Second alarm called"), written with each later summary.
-            updates = db.incident_updates([incident["id"] for incident in incidents])
+            pages = db.pages_around([incident["first_time"] for incident in incidents], 600, 60, limit=10)
             for incident in incidents:
-                attach_updates(updates, incident)
-                calls = sorted({c["id"]: c for c in incident["calls"] if c["transcript"]}.values(),
-                               key=lambda c: (c["call_time"], c["id"]))
-                attach_summary(summaries, incident, incident_basis(calls))
-        return _json_unless_unchanged(request, incidents)
+                incident["calls"] = calls.get(incident["id"], [])
+                for call in incident["calls"]:
+                    call["codes"] = answers.codes(codebook, call)
+                    call["highlights"] = answers.highlights(call["transcript"])
+                # What the map colors and filters by: MVA first, since crashes go to every agency.
+                incident["type"] = "mva" if incident["nature"] == "MVA" else incident["category"] or "other"
+                # Police, fire and EMS working it, from the talkgroups and words of its calls.
+                incident["services"] = services_of(incident["calls"])
+                incident["pages"] = pages.get(incident["first_time"], [])
+            # Medevac (and police) helicopters that came down near it, from the ADS-B receiver.
+            helicopters = incident_helicopters(db, ids, config.aircraft.learn_landings)
+            for incident in incidents:
+                incident["helicopters"] = helicopters.get(incident["id"], [])
+            if request.app.state.summarizer:
+                summaries = db.summaries("incident", ids)
+                # What changed along the way ("Second alarm called"), written with each later summary.
+                updates = db.incident_updates(ids)
+                for incident in incidents:
+                    attach_updates(updates, incident)
+                    calls = sorted({c["id"]: c for c in incident["calls"] if c["transcript"]}.values(),
+                                   key=lambda c: (c["call_time"], c["id"]))
+                    attach_summary(summaries, incident, incident_basis(calls))
+            return _Json(incidents)
+
+        def which():
+            # The "last hour" map asks with a start that moves every second; while nothing changed, the same
+            # incidents mean the same answer, so only this one query runs.
+            incidents = db.incident_rows(since, until, hidden, limit)
+            return answers.get(("incidents", tuple(i["id"] for i in incidents)), lambda: make(incidents))
+
+        return answers.get(("incidents-asked", since, until, hidden, limit), which).respond(request)
 
     @app.delete("/api/incidents/{incident_id}")
     def hide_incident(request: Request, incident_id: int):
@@ -1052,7 +1170,8 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
             "backend": config.transcription.backend,
             "backend_ready": worker.ready.is_set(),
             "queue": worker.queue_size(),
-            "calls": request.app.state.db.status_counts(),
+            # Counting every call in the log is the costly part, and only a write changes it.
+            "calls": request.app.state.answers.view().get(("status_counts",), request.app.state.db.status_counts),
             "summaries": _summary_status(request.app.state.summarizer),
         }
 

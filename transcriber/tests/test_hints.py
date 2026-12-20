@@ -2,9 +2,11 @@
 
 import logging
 
+from sdrtrunk_transcriber.backends import Transcript
 from sdrtrunk_transcriber.codes import CodeBook
 from sdrtrunk_transcriber.config import Config, HintsConfig
 from sdrtrunk_transcriber.db import Database
+from sdrtrunk_transcriber.junk import remove_junk
 from sdrtrunk_transcriber.hints import (PROMPT_CHARS, SHARES, LearnedHints, call_sign, fit, place_names, share_out,
                                         shares, unit_names, written)
 from sdrtrunk_transcriber.speakers import SCHEMA as SPEAKERS_SCHEMA, SpeakerBook, learned_signs
@@ -489,3 +491,76 @@ def test_a_sign_heard_once_is_not_hinted_and_alias_zero_is_no_sign(tmp_path):
     assert learned_signs(db._conn, ["1117083"]) == {"1117083": "17-83"}
     assert SpeakerBook(db)._learned("1117083") == "17-83"   # labels still use it, as before
     assert not call_sign("0", "") and not call_sign("000", None) and call_sign("1783", "")
+
+
+def test_the_hint_list_knows_its_talkers():
+    """T29: share_out says which kept terms came from the talkers list, cut or not, so the junk filter can
+    leave them alone. A term another list offered too is a talker's all the same (T29 recheck N1)."""
+    held = share_out(places=["Northampton Street"], codes=["10-4"], learned=["Medic 27"],
+                     talkers=["1746", "Medic 27", "1783"])
+    assert held.terms == ["Northampton Street", "10-4", "1746", "Medic 27", "1783"]
+    assert held.terms.talkers == {"1746", "medic 27", "1783"}
+    held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
+                     vocabulary=vocabulary(120), talkers=[f"Engine {200 + i}" for i in range(30)] + ["1783"])
+    assert held.terms.talkers == {t.lower() for t in held.terms if t.startswith("Engine 2") or t == "1783"}
+    assert "1783" in held.terms.talkers and "engine 200" not in held.terms.talkers   # cut: not in the list
+    assert share_out(places=["Northampton Street"]).terms.talkers == frozenset()
+
+
+def test_a_talker_that_is_also_vocabulary_is_no_echo_either():
+    """T29 recheck N1 (undoing review F1): Medic 7 talked lately and is in the vocabulary too. It is a
+    talker's sign all the same, so it breaks the run: Medic 5 and Medic 9 alone are no echo, and the call is
+    kept. Before talker hints (a plain list) the three were cut. Losing a real list of units is worse than
+    leaving an occasional echoed hint in the text."""
+    held = share_out(vocabulary=["Medic 5", "Medic 7", "Medic 9"], talkers=["Medic 7"])
+    assert held.terms.talkers == {"medic 7"}
+    text = "Medic 5, Medic 7, Medic 9."
+    assert remove_junk(text, -0.3, held.terms, not_echo=held.terms.talkers) == (text, [])
+    assert remove_junk(text, -0.3, ["Medic 5", "Medic 7", "Medic 9"]) == ("", ["hint echo"])
+    # Nothing but those, in hint order, with Whisper known to be unsure: still the whole-call echo (F2).
+    assert remove_junk(text, -0.9, held.terms, not_echo=held.terms.talkers) == ("", ["hint echo"])
+    # Cut to fit: the same, a talker another kind offered too is a talker here.
+    held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
+                     vocabulary=vocabulary(120) + ["Medic 7"], talkers=["1746", "Medic 7"])
+    assert "Medic 7" in held.terms and "1746" in held.terms
+    assert {"medic 7", "1746"} <= held.terms.talkers
+
+
+def test_talkers_that_are_also_learned_units_read_in_order_are_kept():
+    """T29 recheck N1: on a fire/EMS talkgroup the units on the air are often learned units as well.
+    Dispatch reading them out in the order they talked, with Whisper fairly sure, keeps them all."""
+    units_on_air = ["Medic 27", "Engine 12", "Ladder 5"]
+    held = share_out(places=["Elm Road"], codes=["10-4"], learned=units_on_air, talkers=units_on_air)
+    assert held.terms == ["Elm Road", "10-4", "Medic 27", "Engine 12", "Ladder 5"]
+    assert held.terms.talkers == {"medic 27", "engine 12", "ladder 5"}
+    text = "Medic 27, Engine 12, Ladder 5, respond to Elm Road."
+    assert remove_junk(text, -0.2, held.terms, not_echo=held.terms.talkers) == (text, [])
+    # Unsure, but the call says more than the units: kept too.
+    assert remove_junk(text, -0.9, held.terms, not_echo=held.terms.talkers) == (text, [])
+    # Without the talkers (a plain list) the three were cut as an echo.
+    assert remove_junk(text, -0.2, list(held.terms)) == ("respond to Elm Road.", ["hint echo"])
+
+
+def test_the_service_keeps_units_read_out_in_hint_order(tmp_path):
+    """T27 review F1: three units heard lately on the talkgroup, read out by dispatch in the order they
+    talked, are kept; three vocabulary terms in hint-list order are still an echo."""
+    config = Config()
+    config.base_dir = tmp_path
+    (tmp_path / "vocabulary.txt").write_text("Tac 1\nTac 2\nTac 3\n", encoding="utf-8")
+    db = Database(tmp_path / "calls.db")
+    add_talk(db, NOW - 180, "1117046", "1746")
+    add_talk(db, NOW - 120, "1117050", "1750")
+    worker = TranscriptionWorker(config, db, None, CodeBook(None), hints=LearnedHints(tmp_path / "calls.db", config.hints))
+    call = add_talk(db, NOW, "1117083", "1783")
+    terms = worker.prompt_terms("Co PD S1 Patch", None, call=call)
+    assert terms[-6:] == ["1746", "1750", "1783", "Tac 1", "Tac 2", "Tac 3"]
+    assert terms.talkers == {"1746", "1750", "1783"}
+    context = ("Co PD S1 Patch", None)
+    text, junk = worker._finish(Transcript("Copy, 1746, 1750, 1783, meet at the lot.", -0.5), terms, call, context)
+    assert text == "Copy, 1746, 1750, 1783, meet at the lot." and junk == []
+    text, junk = worker._finish(Transcript("Copy, Tac 1, Tac 2, Tac 3, meet at the lot.", -0.5), terms, call, context)
+    assert text == "Copy, meet at the lot." and junk == ["hint echo"]
+    # Without the talkers' list (a plain list of the same terms) the units were cut as an echo.
+    text, junk = worker._finish(Transcript("Copy, 1746, 1750, 1783, meet at the lot.", -0.5), list(terms), call,
+                                context)
+    assert text == "Copy, meet at the lot." and junk == ["hint echo"]

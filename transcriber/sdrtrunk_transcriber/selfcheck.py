@@ -183,6 +183,11 @@ def _unknown(problems: list[str]) -> set[tuple]:
     return found
 
 
+def _count(found: set[tuple], street: bool) -> int:
+    """How many of the names from names() are streets (street=True) or units (street=False)."""
+    return sum((suffix is not None) == street for _, suffix in found)
+
+
 def better(first: tuple[str, float | None, list[str]], retry: tuple[str, float | None, list[str]]) -> bool:
     """Whether the retry's (transcript, confidence, problems) beats the first try's: fewer problems, or
     as few and Whisper surer. A blank retry never wins over words.
@@ -190,7 +195,9 @@ def better(first: tuple[str, float | None, list[str]], retry: tuple[str, float |
     "Unknown street/unit" problems go away when the retry leaves the name out, so names count as content.
     A retry that loses a street or unit of the first try that the lists know never wins. Nor does one
     that loses a misheard name without hearing something in its place: a misheard name is fixed only by
-    being heard as another name, not by being left out."""
+    being heard as another name of its kind, not by being left out. A misheard street needs a new street,
+    a misheard unit a new unit: a retry that drops the street and gains a unit elsewhere in the call
+    has lost the street (T21 recheck R1)."""
     text1, conf1, problems1 = first
     text2, conf2, problems2 = retry
     if not (text2 or "").strip():
@@ -200,7 +207,8 @@ def better(first: tuple[str, float | None, list[str]], retry: tuple[str, float |
     names1, names2 = names(text1), names(text2)
     lost = {a for a in names1 if not any(same_name(a, b) for b in names2)}
     heard_instead = {b for b in names2 if not any(same_name(a, b) for a in names1)}
-    if lost - _unknown(problems1) or len(lost) > len(heard_instead):
+    if lost - _unknown(problems1) or any(_count(lost, street) > _count(heard_instead, street)
+                                         for street in (True, False)):
         return False
     # The same street misheard twice is one problem.
     score1, score2 = len(set(problems1)), len(set(problems2))

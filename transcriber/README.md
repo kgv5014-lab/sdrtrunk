@@ -742,7 +742,8 @@ Whisper also gets street and unit names learned from the call log, so nothing ne
 They take up to 160 characters of the hint list, and the units of the call up to 50 (see the shares
 below). Settings are under `[hints]` in config.toml; `enabled = false` turns them all off. To see whether
 the learned hints help, run **compare-hints.bat**: it runs the same calls without and with the learned
-hints and scores both against your fixes (it does not try the units of the call yet).
+hints, the units of the call (who is talking and the units heard lately) included, and scores both
+against your fixes.
 
 ### How the hint list is shared
 
@@ -1066,7 +1067,14 @@ failure") to On in the BIOS so it turns itself back on.
 
 * Whisper invents words on noise. `junk_filter` drops a whole call of "Thank you." heard with low
   confidence, cuts loops ("10-4, 10-4, 10-4...") to one copy, and removes counting runs and echoes of
-  the hint list.
+  the hint list. The units heard lately on the talkgroup are not taken for an echo, so a dispatcher
+  reading out three of them ("1746, 1750, 1783") keeps them. That holds for a unit that is also in your
+  vocabulary or learned hints, so "Medic 27, Engine 12, Ladder 5" on a fire talkgroup stays. Only a call
+  that is nothing but those units, in the hint list's order, that Whisper marked as unsure, is dropped as
+  an echo; if Whisper gave no confidence for it (whisper.cpp can leave it out), the call is kept.
+* A "Thank you." or "Bye." tacked on at the end of real speech is dropped when Whisper itself marked it
+  unlikely; one Whisper was sure of stays, as dispatchers really say it. (This one is done as Whisper's
+  words come in, like "Thanks for watching", so it works with `junk_filter` off too.)
 * Whisper sometimes writes Korean, Chinese, Cyrillic or Arabic on noise, even with `language = "en"`.
   `english_only` blocks those characters while Whisper writes (faster-whisper) and removes any left
   afterwards; a call that is mostly another script is dropped.

@@ -10,7 +10,8 @@ page are always included, and each side is scored against the fix: the share of 
     python -m sdrtrunk_transcriber.compare --hints
 
 compares only the hints learned from the call log (hints.py): "before" is the service without them,
-"after" with the ones each call would have had at its own time.
+"after" with the ones each call would have had at its own time, the talkers (the unit talking and the
+units heard on its talkgroup in the minutes before) included.
 """
 
 import argparse
@@ -78,11 +79,14 @@ class Runner:
 
     def run(self, call: dict, samples, after: bool, learned: bool = False) -> tuple[str, float | None]:
         context = (call["talkgroup_label"], call["talkgroup_group"])
-        # The same hint list, shared out the same way, as the service sends (worker.prompt_terms).
+        # The same hint list, shared out the same way, as the service sends (worker.prompt_terms). The
+        # learned hints include the talkers: the unit talking and the units heard on the talkgroup in the
+        # minutes before the call.
         terms = share_out(self.placebook.prompt_terms(*context), self.codebook.prompt_terms(),
                           self.corrections.prompt_terms() if after else [],
                           self.hints.terms(call["talkgroup"], call["call_time"]) if learned else [],
-                          self.vocabulary, limit=PROMPT_LIMIT).terms
+                          self.vocabulary, limit=PROMPT_LIMIT,
+                          talkers=self.hints.talkers(call, self.codebook) if learned else []).terms
         if after and self.config.audio.clean:
             samples, _tones = audio.clean(samples, self.config.audio.remove_tones,
                                           self.config.audio.reduce_hiss,
@@ -91,7 +95,7 @@ class Runner:
         text = result.text
         if after and self.config.transcription.junk_filter:
             text, _junk = remove_junk(text, result.confidence, terms, self.config.transcription.stock_phrase_logprob,
-                                      self.config.transcription.english_only)
+                                      self.config.transcription.english_only, not_echo=terms.talkers)
         text = self.placebook.normalize(text, *context)
         text = self.codebook.normalize(text, datetime.fromtimestamp(call["call_time"]))
         if after:

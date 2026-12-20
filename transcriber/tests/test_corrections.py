@@ -170,16 +170,75 @@ def test_real_thank_you_and_other_calls_are_unchanged():
         [speech, early], True)
 
 
+def test_clean_segments_drops_an_unlikely_trailing_thank_you():
+    """E2 A16 wired (T29): the backends' segment cleanup drops a "Thank you." Whisper tacked on after real
+    speech and marked unlikely, and keeps one it was sure of."""
+    from sdrtrunk_transcriber.backends import STOCK_PHRASE_LOGPROB, clean_segments
+    assert STOCK_PHRASE_LOGPROB == Config().transcription.stock_phrase_logprob == -0.7
+    speech = Segment(" Engine 2311 responding to Main Street.", -0.35, 0.02)
+    unsure = clean_segments([speech, Segment(" Thank you.", -1.05, 0.1)], 0.6, -1.0)
+    assert unsure.text == "Engine 2311 responding to Main Street." and unsure.confidence == -0.35
+    # Likely no speech but not under log_prob_threshold, so Whisper's own silence rule kept it.
+    assert clean_segments([speech, Segment(" Bye.", -0.5, 0.8)], 0.6, -1.0).text == \
+        "Engine 2311 responding to Main Street."
+    sure = clean_segments([speech, Segment(" Thank you.", -0.3, 0.05)], 0.6, -1.0)
+    assert sure.text == "Engine 2311 responding to Main Street. Thank you." and sure.confidence == -0.325
+    # The threshold given wins over the default; a whole call of "Thank you." is left to remove_junk.
+    assert clean_segments([speech, Segment(" Thank you.", -1.05, 0.1)], 0.6, -1.0, -1.2).text.endswith("Thank you.")
+    assert clean_segments([Segment(" Thank you.", -0.9, 0.1)], 0.6, -1.0).text == "Thank you."
+
+
+def test_both_backends_drop_the_trailing_thank_you(monkeypatch):
+    """faster-whisper and whisper.cpp both pass [transcription] stock_phrase_logprob to the cleanup."""
+    import sys
+    import types
+
+    import numpy as np
+
+    from sdrtrunk_transcriber import backends
+
+    said = [(" Medic 4581 on scene.", -0.3, 0.02), (" Thank you.", -0.9, 0.1)]
+
+    class FakeModel:
+        def __init__(self, model, **kwargs):
+            pass
+
+        def transcribe(self, samples, **kwargs):
+            return iter([types.SimpleNamespace(text=t, avg_logprob=p, no_speech_prob=n) for t, p, n in said]), None
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"text": "".join(t for t, _, _ in said),
+                    "segments": [{"text": t, "avg_logprob": p, "no_speech_prob": n} for t, p, n in said]}
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=FakeModel))
+    samples = np.zeros(16000, dtype=np.float32)
+    for name in ("faster-whisper", "whisper-cpp"):
+        config = Config()
+        config.transcription.backend = name
+        backend = backends.create_backend(config)
+        if name == "whisper-cpp":
+            backend._session = types.SimpleNamespace(post=lambda *a, **k: FakeResponse())
+        assert backend.transcribe(samples, "").text == "Medic 4581 on scene.", name
+        # A lower setting keeps it: -0.9 is not under -1.0.
+        config.transcription.stock_phrase_logprob = -1.0
+        assert backend.transcribe(samples, "").text == "Medic 4581 on scene. Thank you.", name
+
+
 def test_junk_docstring_matches_what_runs():
-    """Review finding F4: the module docstring counts its patterns right and says the trailing rule is
-    not called yet, so nobody reads it as current behaviour."""
+    """Review finding F4: the module docstring counts its patterns right and says where the trailing rule
+    runs, so nobody reads it wrong."""
     import re
 
     from sdrtrunk_transcriber import junk
     doc = junk.__doc__
     count = {"three": 3, "four": 4, "five": 5, "six": 6}[re.search(r"(\w+) patterns", doc).group(1).lower()]
     assert count == sum(1 for line in doc.splitlines() if line.startswith("- "))
-    assert "not used yet" in " ".join(doc.split()).lower()
+    assert "not used yet" not in " ".join(doc.split()).lower()
+    assert "backends.clean_segments" in doc
     loop = "10-27, 10-4, 10-6, " + ", ".join(["10-4"] * 22) + ","
     assert remove_junk(loop, -0.5, []) == ("10-27, 10-4, 10-6, 10-4.", ["loop"])
     assert remove_junk("11-8, 10-4, Main Street, 11-8, 10-4, Main Street, 11-8, 10-4, Main Street,", -0.5, [])[0] \
@@ -202,6 +261,54 @@ def test_hint_list_echo_is_dropped():
     assert cleaned == "Medic 2081, Engine 2311, 10-4, 10-23, Nazareth."  # not in hint-list order
     cleaned, removed = remove_junk("Okay, Nazareth, 10-4, 10-23, Medic 2081, on scene.", -0.6, prompt)
     assert cleaned == "Okay, on scene." and removed == ["hint echo"]
+
+
+def test_units_heard_lately_read_in_hint_order_are_no_echo():
+    """T27 review F1: the hint list holds the units heard lately on the talkgroup (talkers), in the order
+    they talked. A dispatcher reading three of them out is real speech, not an echo of the prompt."""
+    prompt = ["Route 22", "Nazareth", "10-4", "10-23", "Medic 2081", "1746", "1750", "1783", "Engine 2311"]
+    talkers = ["1746", "1750", "1783"]
+    text = "Copy, 1746, 1750, 1783, respond to Route 22."
+    assert remove_junk(text, -0.6, prompt) == ("Copy, respond to Route 22.", ["hint echo"])  # before T29
+    assert remove_junk(text, -0.6, prompt, not_echo=talkers) == (text, [])
+    # The talkers' signs are not hint terms at all here: next to other terms they neither count nor
+    # join a run, so a unit and two codes stay.
+    text = "10-23, Medic 2081, 1746, 1750 clear."
+    assert remove_junk(text, -0.6, prompt, not_echo=talkers) == (text, [])
+    # A real echo of the other kinds is still removed, exactly as before.
+    echo = "Okay, Nazareth, 10-4, 10-23, Medic 2081, on scene."
+    assert remove_junk(echo, -0.6, prompt, not_echo=talkers) == remove_junk(echo, -0.6, prompt) == \
+        ("Okay, on scene.", ["hint echo"])
+    # The other terms keep their places in the list: Medic 2081 to Engine 2311 is still too far a step.
+    far = "Okay, 10-4, 10-23, Medic 2081, Engine 2311, on scene."
+    assert remove_junk(far, -0.6, prompt, not_echo=talkers) == ("Okay, Engine 2311, on scene.", ["hint echo"])
+
+
+def test_a_call_of_nothing_but_the_talkers_signs_is_an_echo_when_whisper_was_unsure():
+    """T29 review F2: on noise Whisper may write out the talkers' part of its prompt and nothing else.
+    That call is dropped when Whisper's confidence is known and under the stock-phrase rule's bar; with any
+    other word in it, with Whisper confident, or with no confidence at all, the units are kept."""
+    prompt = ["Route 22", "10-4", "1746", "1750", "1783", "Engine 2311"]
+    talkers = ["1746", "1750", "1783"]
+    assert remove_junk("1746, 1750, 1783.", -0.9, prompt, not_echo=talkers) == ("", ["hint echo"])
+    # T29 recheck N2: only when Whisper is known to be unsure. No confidence (whisper.cpp may give none):
+    # kept, though a stock phrase with no confidence is still dropped.
+    assert remove_junk("1746, 1750, 1783.", None, prompt, not_echo=talkers) == ("1746, 1750, 1783.", [])
+    assert remove_junk("Thank you.", None, prompt, not_echo=talkers) == ("", ["stock phrase"])
+    # The bar is the stock-phrase setting: just under it dropped, at it kept, and a lower setting wins.
+    assert remove_junk("1746, 1750, 1783.", -0.71, prompt, not_echo=talkers) == ("", ["hint echo"])
+    assert remove_junk("1746, 1750, 1783.", -0.7, prompt, not_echo=talkers) == ("1746, 1750, 1783.", [])
+    assert remove_junk("1746, 1750, 1783.", -0.9, prompt, -1.0, not_echo=talkers) == ("1746, 1750, 1783.", [])
+    # A talker run that reaches into the other kinds counts too: 1783 then Engine 2311 is the next term.
+    assert remove_junk("1750, 1783, Engine 2311.", -0.9, prompt, not_echo=talkers) == ("", ["hint echo"])
+    # Confident: a dispatcher reading out the units, kept.
+    assert remove_junk("1746, 1750, 1783.", -0.3, prompt, not_echo=talkers) == ("1746, 1750, 1783.", [])
+    # Unsure, but with words of its own: kept.
+    text = "1746, 1750, 1783, respond."
+    assert remove_junk(text, -0.9, prompt, not_echo=talkers) == (text, [])
+    # Not in hint order, or too short for a run: kept.
+    assert remove_junk("1783, 1746, 1750.", -0.9, prompt, not_echo=talkers) == ("1783, 1746, 1750.", [])
+    assert remove_junk("1746, 1750.", -0.9, prompt, not_echo=talkers) == ("1746, 1750.", [])
 
 
 # ---- the Edit button end to end

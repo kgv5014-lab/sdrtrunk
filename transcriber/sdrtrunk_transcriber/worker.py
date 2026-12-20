@@ -507,9 +507,12 @@ class TranscriptionWorker:
         """Whisper's text cleaned up: junk removed, then places, codes and Ken's own fixes."""
         transcript, junk = result.text, []
         if self.config.transcription.junk_filter:
+            # The talkers' call signs (hints.Terms) are no echo: units read out in the order they talked.
+            # Unless the whole call is nothing but them and Whisper was known to be unsure (junk.is_talker_echo).
             transcript, junk = remove_junk(transcript, result.confidence, terms,
                                            self.config.transcription.stock_phrase_logprob,
-                                           self.config.transcription.english_only)
+                                           self.config.transcription.english_only,
+                                           not_echo=getattr(terms, "talkers", ()))
         if self.is_air(call):
             # No county streets, 10-codes or dispatch times on the air band.
             transcript = airtalk.normalize(transcript)

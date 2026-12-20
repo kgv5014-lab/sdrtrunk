@@ -149,6 +149,34 @@ def test_retry_that_only_leaves_out_a_misheard_name_is_not_a_fix(checker):
                   (fixed, -0.5, checker.problems(fixed, -0.5, 4.0, *FIRE)))
 
 
+def test_retry_that_trades_a_misheard_street_for_a_unit_is_not_a_fix(checker):
+    """T21 recheck R1: a misheard street left out is no fix even when the retry gains a new unit or
+    station somewhere else in the call; a lost street needs a street in its place, a lost unit a unit."""
+    first = "Engine 2011 to Zebulon Street"
+    p1 = checker.problems(first, -0.5, 4.0, *FIRE)
+    assert p1 == ['unknown street "Zebulon Street"']
+    for retry in ("Engine 2011 to the scene, Medic 4581 responding",
+                  "Engine 2011 from Station 45 to the scene",
+                  "Engine 2011 and Engine 4511 to the scene, Medic 4581 too"):
+        p2 = checker.problems(retry, -0.3, 4.0, *FIRE)
+        assert p2 == [], retry
+        assert not better((first, -0.5, p1), (retry, -0.3, p2)), retry
+    # A misheard unit left out while a new street turns up: the unit is still lost.
+    first = "Engine 9711 to the scene"
+    p1 = checker.problems(first, -0.5, 4.0, *FIRE)
+    assert p1 == ['unknown unit "Engine 9711"']
+    retry = "to the scene on Northampton Street"
+    assert not better((first, -0.5, p1), (retry, -0.3, checker.problems(retry, -0.3, 4.0, *FIRE)))
+    # Heard right as its own kind, with a new name of the other kind besides: still a fix.
+    first = "Engine 2011 to Zebulon Street"
+    retry = "Engine 2011 to Northampton Street, Medic 4581 responding"
+    assert better((first, -0.5, checker.problems(first, -0.5, 4.0, *FIRE)),
+                  (retry, -0.5, checker.problems(retry, -0.5, 4.0, *FIRE)))
+    first, retry = "Engine 9711 to the scene", "Engine 2011 to the scene on Northampton Street"
+    assert better((first, -0.5, checker.problems(first, -0.5, 4.0, *FIRE)),
+                  (retry, -0.5, checker.problems(retry, -0.5, 4.0, *FIRE)))
+
+
 def test_same_street_written_differently_is_not_lost(checker):
     """Review finding F3: the same known street must match across tries however the words around it or
     the street word are written, or a better retry could never win."""
@@ -309,6 +337,17 @@ def test_retry_that_leaves_out_a_misheard_street_is_thrown_away(tmp_path, placeb
     assert call["transcript"] == "Engine 2011 to Zebulon Street"
     assert call["check_status"] == UNSURE
     assert "Zebulon" in call["check_notes"]
+    assert call["first_transcript"] is None
+
+
+def test_retry_that_trades_a_misheard_street_for_a_unit_is_thrown_away(tmp_path, placebook, codebook):
+    """End to end (T21 recheck R1): the surer retry leaves the misheard street out and names a new unit."""
+    first = Transcript("Engine 2011 to Zebulon Street", -0.5)
+    backend = TwoTries(first, Transcript("Engine 2011 to the scene, Medic 4581 responding", -0.3))
+    call = run_call(tmp_path, placebook, codebook, backend)
+    assert backend.calls == [False, True]
+    assert call["transcript"] == "Engine 2011 to Zebulon Street"
+    assert call["check_status"] == UNSURE
     assert call["first_transcript"] is None
 
 

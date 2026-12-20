@@ -4,12 +4,16 @@ Five patterns show up in real radio calls:
 - A whole call that is only a stock phrase ("Thank you.", "Bye-bye.") heard with low confidence.
   Whisper produces these on noise and squelch tails.
 - Loops: the same word or phrase over and over, or a counting run ("11, 12, 13, 14, 14, 15...").
-- Hint-list echoes: several terms from Whisper's own prompt, in prompt order, with nothing between.
+- Hint-list echoes: several terms from Whisper's own prompt, in prompt order, with nothing between. The
+  units heard lately on the talkgroup (the hint list's talkers) don't count: a dispatcher reading out the
+  units on the air ("1746, 1750, 1783") says them in the order they talked, which is the hint list's order.
+  Only a call that is nothing but those units in hint order, with Whisper known to be unsure of it (a
+  confidence under the stock-phrase bar, not a missing one), is taken for an echo.
 - Foreign script: on noise Whisper sometimes writes Korean, Chinese, Cyrillic, Arabic and so on even
   when told the language is English.
 - A "Thank you." or "Bye." tacked on after real speech, on the squelch tail: dropped only when it is
-  Whisper's last segment and Whisper itself marked that segment unlikely (drop_trailing_stock). Not
-  used yet: nothing calls drop_trailing_stock until backends.clean_segments is changed to.
+  Whisper's last segment and Whisper itself marked that segment unlikely (drop_trailing_stock, run by
+  backends.clean_segments on Whisper's segments before they are joined).
 """
 
 import re
@@ -144,11 +148,15 @@ def drop_counting(items: list[str]) -> list[str]:
     return out
 
 
-def drop_prompt_echo(items: list[str], prompt_terms: list[str]) -> list[str]:
-    """Removes 3 or more hint-list terms in a row that follow each other closely in the hint list."""
+def drop_prompt_echo(items: list[str], prompt_terms: list[str], not_echo=()) -> list[str]:
+    """Removes 3 or more hint-list terms in a row that follow each other closely in the hint list.
+    Terms in not_echo (the talkers' call signs) are not hint terms here: they never count towards a run
+    and break one. The other terms keep their places in the hint list, so their runs are as before."""
+    skip = {_key(term) for term in not_echo}
     order = {}
     for index, term in enumerate(prompt_terms):
-        order.setdefault(_key(term), index)
+        if _key(term) not in skip:
+            order.setdefault(_key(term), index)
     out, i = [], 0
     while i < len(items):
         j, last = i, -1
@@ -166,9 +174,22 @@ def drop_prompt_echo(items: list[str], prompt_terms: list[str]) -> list[str]:
     return out
 
 
+def is_talker_echo(items: list[str], prompt_terms: list[str], not_echo=()) -> bool:
+    """True when the items are nothing but a hint-echo run that holds a talker's call sign: counted with
+    the talkers as hint terms, every item is in a run. Such a call names no one and says nothing else."""
+    skip = {_key(term) for term in not_echo}
+    return bool(items) and any(_item_key(item) in skip for item in items) and \
+        not drop_prompt_echo(items, prompt_terms)
+
+
 def remove_junk(text: str, confidence: float | None, prompt_terms: list[str],
-                stock_phrase_logprob: float = -0.7, english_only: bool = True) -> tuple[str, list[str]]:
-    """Returns the transcript with made-up parts removed, and what was removed (for the log)."""
+                stock_phrase_logprob: float = -0.7, english_only: bool = True,
+                not_echo=()) -> tuple[str, list[str]]:
+    """Returns the transcript with made-up parts removed, and what was removed (for the log).
+    not_echo: hint terms the hint-echo rule leaves alone (the talkers' call signs, hints.Terms.talkers),
+    unless the whole call is nothing but them in hint order and Whisper was known to be unsure: its
+    confidence is given and under stock_phrase_logprob (is_talker_echo). With no confidence (None, as
+    whisper.cpp may give) such a call is kept."""
     if not text:
         return text, []
     removed = []
@@ -183,11 +204,15 @@ def remove_junk(text: str, confidence: float | None, prompt_terms: list[str],
 
     items = _items(text)
     for name, step in (("loop", collapse_loops), ("counting", drop_counting),
-                       ("hint echo", lambda x: drop_prompt_echo(x, prompt_terms))):
+                       ("hint echo", lambda x: drop_prompt_echo(x, prompt_terms, not_echo))):
         before = len(items)
         items = step(items)
         if len(items) != before:
             removed.append(name)
+    # The talkers' signs alone, in hint order, as the whole call and with Whisper known to be unsure: an echo
+    # after all. Unlike the stock-phrase rule, a call with no confidence is kept: these are real call signs.
+    if is_talker_echo(items, prompt_terms, not_echo) and confidence is not None and confidence < stock_phrase_logprob:
+        return "", removed + ["hint echo"]
     if not removed:
         return text, []
     if removed == ["foreign script"]:

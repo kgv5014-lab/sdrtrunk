@@ -100,7 +100,7 @@ Left over: Gradle's daemon from the updater's build, elevated, about 450 MB, unt
 
 ## Merged, not yet deployed
 
-Nothing.
+- T28 (2026-12-19): the updater's build leaves no admin Gradle helper (about 450 MB) running afterwards.
 
 ## Fixed 2026-12-15 (T10)
 

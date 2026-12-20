@@ -5,6 +5,9 @@ python-multipart>=0.0.9
 requests>=2.31
 numpy>=1.26
 av>=12
-faster-whisper>=1.1
+# Whisper: exact versions that work on the GTX 10-series cards (int8 on Pascal, CUDA 12). Change them
+# only together, after trying the new ones on this PC (see README, GTX 10-series notes).
+faster-whisper==1.2.1
+ctranslate2==4.8.3
 cryptography>=42
 sounddevice>=0.4.6

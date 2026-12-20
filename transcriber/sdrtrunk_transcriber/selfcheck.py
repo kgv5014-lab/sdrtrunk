@@ -5,13 +5,18 @@ a street that isn't in places.csv, a fire or EMS unit whose station isn't in cod
 in a loop, or far too many or too few words for the call's length. When a call passes those but Whisper
 was only middling sure, the Ollama model used for summaries is asked for a second opinion. It only says
 yes or no; it never rewrites the text.
+
+The careful retry only replaces the first try when it is really better: a retry that leaves out a street or
+unit the first try had right never wins, and leaving out a misheard one doesn't count as fixing it.
 """
 
 import logging
 import re
 import time
 
+from .codes import UNIT_NUMBER
 from .config import Config
+from .places import GENERIC_WORDS, SUFFIX_WORD, _words_before
 from .summaries import OllamaClient
 
 log = logging.getLogger(__name__)
@@ -24,6 +29,11 @@ UNSURE = "unsure"      # still looks wrong after the retry (or no retry was poss
 WORDS = re.compile(r"[A-Za-z0-9']+")
 # Seconds to leave Ollama alone after it could not be reached.
 OLLAMA_RETRY_S = 300
+# The careful retry's temperature steps stop here, like the first try's ([transcription] temperatures):
+# higher ones mostly add made-up words on radio audio, and the retry was going up to 0.8.
+RETRY_MAX_TEMPERATURE = 0.4
+# How the street and unit checks name what they did not find in the lists.
+UNKNOWN_NAME = re.compile(r'^unknown (?:street|unit) "(.*)"$')
 
 OLLAMA_SYSTEM = (
     "You check speech recognition of public safety radio (fire, EMS, police) in Northampton and Lehigh "
@@ -66,6 +76,12 @@ class SelfCheck:
             s = config.summaries
             self.ollama = OllamaClient(s.url, s.model, self.sc.ollama_timeout_s, s.keep_alive, session, s.num_ctx)
         self._ollama_down_until = 0.0
+        temperatures = capped_temperatures(self.sc.retry_temperatures)
+        if temperatures != list(self.sc.retry_temperatures or []):
+            log.info("Self-check: careful retry temperatures %s (steps above %.1f left out)",
+                     temperatures, RETRY_MAX_TEMPERATURE)
+            # The backend reads the same setting for the careful retry.
+            self.sc.retry_temperatures = temperatures
 
     def problems(self, transcript: str | None, confidence: float | None, speech_s: float,
                  *context: str | None, county: bool = True) -> list[str]:
@@ -116,15 +132,57 @@ class SelfCheck:
         return None
 
 
+def capped_temperatures(temperatures) -> list[float]:
+    """The careful retry's temperature steps without those above RETRY_MAX_TEMPERATURE (at least 0.0)."""
+    return [t for t in (temperatures or []) if t <= RETRY_MAX_TEMPERATURE] or [0.0]
+
+
+def _name_key(name: str) -> str:
+    return " ".join(name.lower().rstrip(".").split())
+
+
+def names(text: str | None) -> set[str]:
+    """The street names and fire/EMS unit numbers in a transcript, found the way the street and unit
+    checks find them (places.unknown_streets, codes.unknown_units), whether the lists know them or not."""
+    text = text or ""
+    found = set()
+    for match in SUFFIX_WORD.finditer(text):
+        if not match.group(1)[0].isupper():
+            continue
+        words = _words_before(text, match.start(), 0)
+        while words and not words[0][1][0].isupper():
+            words = words[1:]
+        if not words or words[-1][1].lower() in GENERIC_WORDS:
+            continue
+        found.add(_name_key(text[words[0][0]:match.end()]))
+    found.update(_name_key(match.group(0)) for match in UNIT_NUMBER.finditer(text))
+    return found
+
+
+def _unknown(problems: list[str]) -> set[str]:
+    return {_name_key(m.group(1)) for m in map(UNKNOWN_NAME.match, problems) if m}
+
+
 def better(first: tuple[str, float | None, list[str]], retry: tuple[str, float | None, list[str]]) -> bool:
     """Whether the retry's (transcript, confidence, problems) beats the first try's: fewer problems, or
-    as few and Whisper surer. A blank retry never wins over words."""
+    as few and Whisper surer. A blank retry never wins over words.
+
+    "Unknown street/unit" problems go away when the retry leaves the name out, so names count as content:
+    a retry that loses a street or unit of the first try that the lists know never wins, and each street
+    or unit the retry has fewer of counts as a problem still there (a misheard name left out is not a
+    fixed one)."""
     text1, conf1, problems1 = first
     text2, conf2, problems2 = retry
     if not (text2 or "").strip():
         return False
     if not (text1 or "").strip():
         return True
-    if len(problems2) != len(problems1):
-        return len(problems2) < len(problems1)
+    names1, names2 = names(text1), names(text2)
+    if (names1 - _unknown(problems1)) - names2:
+        return False
+    # The same street misheard twice is one problem.
+    score1 = len(set(problems1))
+    score2 = len(set(problems2)) + max(0, len(names1) - len(names2))
+    if score2 != score1:
+        return score2 < score1
     return (conf2 if conf2 is not None else -9) > (conf1 if conf1 is not None else -9) + 0.05

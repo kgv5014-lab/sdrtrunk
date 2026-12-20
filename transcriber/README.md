@@ -51,6 +51,9 @@ Check Whisper on its own with any recording before wiring up SDRTrunk:
   CTranslate2 only supports int8 on Pascal through its int8/float32 mode, which is what `int8` selects.
 * The service uses CUDA 12 libraries. CUDA 13 no longer supports GTX 10-series cards, so don't upgrade
   those packages past what `requirements-gpu.txt` pins.
+* faster-whisper, CTranslate2 and the NVIDIA libraries are pinned to the exact versions that work on these
+  cards (faster-whisper 1.2.1, CTranslate2 4.8.3, cuBLAS 12.9.2.10, cuDNN 9.7.1.26), so an update never
+  brings in a newer one by itself. To try newer ones, change the pins together and test Whisper on this PC.
 * Whisper (about 1.5 GB with int8) shares the 1070 with the monitor and Windows' own windows. Ollama's
   model (about 6 GB) gets the 1070 Ti to itself: on the monitor's card it no longer fit once a few programs
   were open, and part of it ran on the CPU.
@@ -657,13 +660,19 @@ the friends' share link, so guests can't open or change it.
 ## Fixing transcripts
 
 Each call on the call log page has an **Edit** button. Type the right words and press Save. The words
-you replaced are learned (for example "never mind" -> "Nevin"), fixed in every later call, and given to
-Whisper as spelling hints. The page shows what it learned, with an Undo for each. Single everyday words
-("the", "yes"), added or removed words, and changed numbers are treated as one-off fixes and not learned.
+you replaced are learned (for example "never mind" -> "Nevin"). The page shows what it learned, with an
+Undo for each. Single everyday words ("the", "yes"), added or removed words, and changed numbers are
+treated as one-off fixes and not learned.
+
+A fix is used from the **second time** you make it: the first time it is only noted ("seen once" in
+`corrections.csv`), so a word that was wrong in just one call doesn't change that word in every later call
+on every talkgroup. Make the same fix again on another call and from then on it is fixed in every later
+call and given to Whisper as a spelling hint. Fixes learned before this rule keep working as they did.
 
 Everything learned is in `corrections.csv` (columns heard, correct, talkgroup, hint, count, source). You
 can edit it in Excel or Notepad, and changes apply without a restart. Add a talkgroup to a row to apply it
 only on talkgroups whose name contains that text. Set hint to "no" to keep a word out of Whisper's hints.
+To use a "seen once" fix right away, change its source to "learned" (or its count to 2).
 
 To check whether changes help, run **compare-transcripts.bat**. It runs the 50 newest calls, plus every
 call you fixed by hand, through Whisper both the old way (no cleanup) and the new way. Then it opens a
@@ -749,7 +758,9 @@ Every transcript is checked for signs that Whisper got it wrong:
   whether they look garbled. It only says yes or no; it never changes the text.
 
 A call that looks wrong is run through Whisper a second time with slower, more careful settings (a wider
-search and more tries). The version with fewer problems is kept. On the call log the call is then marked
+search and more tries, at temperatures up to 0.4 like the first try; higher ones mostly add made-up words).
+The version with fewer problems is kept, with two guards: a second try that leaves out a street or unit
+the first try had right is never kept, and leaving out a misheard street or unit doesn't count as fixing it. On the call log the call is then marked
 **rechecked** (the second try came out clean, with the first try shown underneath) or **still unsure** with
 what looked wrong, so you know which calls to listen to. Only flagged calls take the extra second or two.
 Settings are under `[self_check]` in config.toml; `enabled = false` turns it off, `retry = false` only

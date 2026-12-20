@@ -7,6 +7,8 @@ Three patterns show up in real radio calls:
 - Hint-list echoes: several terms from Whisper's own prompt, in prompt order, with nothing between.
 - Foreign script: on noise Whisper sometimes writes Korean, Chinese, Cyrillic, Arabic and so on even
   when told the language is English.
+- A "Thank you." or "Bye." tacked on after real speech, on the squelch tail: dropped only when it is
+  Whisper's last segment and Whisper itself marked that segment unlikely (drop_trailing_stock).
 """
 
 import re
@@ -16,6 +18,12 @@ import re
 STOCK_PHRASES = {
     "thank you", "thank you very much", "thanks", "thank you so much", "bye", "bye-bye", "bye bye",
     "goodbye", "you", "never", "bravo", "oh", "hmm", "um", "uh",
+}
+# Phrases Whisper tacks on after real speech when the squelch tail sounds like the end of a video.
+# Narrower than STOCK_PHRASES: "never" may be a misheard Nevin, "oh" may be a zero.
+TRAILING_PHRASES = {
+    "thank you", "thank you very much", "thanks", "thank you so much", "bye", "bye-bye", "bye bye",
+    "goodbye", "you",
 }
 # A phrase of up to this many items that repeats this many times or more in a row is a loop.
 LOOP_MAX_ITEMS = 4
@@ -66,6 +74,28 @@ def _item_key(item: str) -> str:
 
 def is_stock_phrase(text: str) -> bool:
     return _key(text) in STOCK_PHRASES
+
+
+def drop_trailing_stock(segments: list, stock_phrase_logprob: float = -0.7,
+                        no_speech_threshold: float = 0.6) -> tuple[list, bool]:
+    """Drops a last segment that is only "Thank you."-style words after real speech, when Whisper marked
+    it unlikely: its confidence (avg_logprob) under stock_phrase_logprob, or its no-speech chance over
+    no_speech_threshold. Segments are Whisper's (text, avg_logprob, no_speech_prob); one without either
+    number is kept, and so is a "thank you" Whisper was sure of: dispatchers really say it.
+    Returns the segments to keep and whether one was dropped."""
+    spoken = [seg for seg in segments if seg.text.strip()]
+    if len(spoken) < 2:
+        return segments, False
+    last = spoken[-1]
+    if _item_key(last.text) not in TRAILING_PHRASES:
+        return segments, False
+    if all(_item_key(seg.text) in STOCK_PHRASES for seg in spoken[:-1]):
+        return segments, False  # no real speech before it: the whole-call rule decides
+    unsure = last.avg_logprob is not None and last.avg_logprob < stock_phrase_logprob
+    no_speech = last.no_speech_prob is not None and last.no_speech_prob > no_speech_threshold
+    if not (unsure or no_speech):
+        return segments, False
+    return [seg for seg in segments if seg is not last], True
 
 
 def collapse_loops(items: list[str]) -> list[str]:

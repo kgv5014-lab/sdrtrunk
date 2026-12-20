@@ -14,7 +14,8 @@ from sdrtrunk_transcriber.codes import CodeBook
 from sdrtrunk_transcriber.config import Config
 from sdrtrunk_transcriber.db import Database
 from sdrtrunk_transcriber.places import PlaceBook
-from sdrtrunk_transcriber.selfcheck import FIXED, OK, UNSURE, SelfCheck, better, loop_words
+from sdrtrunk_transcriber.selfcheck import (FIXED, OK, RETRY_MAX_TEMPERATURE, UNSURE, SelfCheck, better,
+                                            capped_temperatures, loop_words, names)
 from sdrtrunk_transcriber.worker import TranscriptionWorker
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,11 +88,87 @@ def test_problems(checker):
 
 
 def test_better():
-    assert better(("Northbampton Street", -1.0, ["a", "b"]), ("Northampton Street", -0.9, []))
+    assert better(("Northbampton Street", -1.0, ["Whisper unsure", 'unknown street "Northbampton Street"']),
+                  ("Northampton Street", -0.9, []))
     assert not better(("Northampton Street", -0.3, []), ("Northampton Street", -0.29, []))
     assert better(("x y", -1.2, ["unsure"]), ("x z", -0.9, ["unsure"]))
     # A blank second try never replaces words.
     assert not better(("Engine 9711", -1.2, ["a", "b"]), ("", None, []))
+
+
+def test_names():
+    assert names("Engine 2011 to Northampton Street, Medic 4581 at Zebulon Street.") == {
+        "engine 2011", "northampton street", "medic 4581", "zebulon street"}
+    # Everyday words ending in a street word, and short numbers, are no names.
+    assert names("on the way, same road, Engine 9 and Medic 4") == set()
+    assert names("") == set() and names(None) == set()
+
+
+def test_retry_that_leaves_out_a_known_name_never_wins(checker):
+    """The bug (E2 A13): the first try names a street and a unit the lists know plus one they don't; the
+    retry drops the known street and is surer. Fewer problems used to win."""
+    first = "Engine 2011 to Northampton Street for Zebulon Street"
+    retry = "Engine 2011 to for the street"
+    p1 = checker.problems(first, -0.9, 4.0, *FIRE)
+    p2 = checker.problems(retry, -0.5, 4.0, *FIRE)
+    assert p1 == ["Whisper unsure", 'unknown street "Zebulon Street"'] and p2 == []
+    assert not better((first, -0.9, p1), (retry, -0.5, p2))
+    # Leaving out the known unit loses the same way.
+    retry = "Northampton Street for the street"
+    assert not better((first, -0.9, p1), (retry, -0.2, checker.problems(retry, -0.2, 4.0, *FIRE)))
+    # So does swapping a known street for another known one: which one was said can't be told.
+    retry = "Engine 2011 to Nevin Avenue for Zebulon Street"
+    assert not better((first, -0.9, p1), (retry, -0.2, checker.problems(retry, -0.2, 4.0, *FIRE)))
+
+
+def test_retry_that_only_leaves_out_a_misheard_name_is_not_a_fix(checker):
+    first = "Engine 2011 to Zebulon Street"
+    p1 = checker.problems(first, -0.5, 4.0, *FIRE)
+    assert p1 == ['unknown street "Zebulon Street"']
+    # Same confidence, the street just gone: the misheard street still counts, so it's a tie and the
+    # first try stays.
+    assert not better((first, -0.5, p1), ("Engine 2011 to the street", -0.5, []))
+    # A retry that hears it as a street the list knows is a real fix (also next to another known one).
+    retry = "Engine 2011 to Nevin Avenue for Northampton Street"
+    assert better(("Engine 2011 to Zebulon Street for Northampton Street", -0.5, p1),
+                  (retry, -0.5, checker.problems(retry, -0.5, 4.0, *FIRE)))
+    fixed = "Engine 2011 to Northampton Street"
+    assert better((first, -0.5, p1), (fixed, -0.5, checker.problems(fixed, -0.5, 4.0, *FIRE)))
+    # A unit heard right on the retry is a fix as well.
+    first, fixed = "Engine 9711 responding", "Engine 2011 responding"
+    assert better((first, -0.5, checker.problems(first, -0.5, 4.0, *FIRE)),
+                  (fixed, -0.5, checker.problems(fixed, -0.5, 4.0, *FIRE)))
+
+
+def test_retry_still_wins_the_old_ways(checker):
+    # A loop cut down to one copy of the unit is not "leaving out" the unit.
+    first = "Engine 2011, Engine 2011, Engine 2011, Engine 2011 on location"
+    retry = "Engine 2011 on location"
+    p1 = checker.problems(first, -0.6, 4.0, *FIRE)
+    assert p1 == ['"engine 2011" repeats']
+    assert better((first, -0.6, p1), (retry, -0.4, checker.problems(retry, -0.4, 4.0, *FIRE)))
+    # A street misheard twice is one problem, and a retry that hears it right both times wins.
+    first = "Zebulon Street and Zebulon Street"
+    retry = "Northampton Street and Northampton Street"
+    p1 = checker.problems(first, -0.5, 4.0, *FIRE)
+    assert better((first, -0.5, p1), (retry, -0.5, checker.problems(retry, -0.5, 4.0, *FIRE)))
+    # Calls without streets or units compare as before: fewer problems, else surer by more than 0.05.
+    assert better(("copy that", -1.2, ["Whisper unsure"]), ("copy that, thanks", -0.5, []))
+    assert not better(("copy that", -0.5, []), ("copy, that", -0.47, []))
+
+
+def test_retry_temperatures_capped(placebook, codebook):
+    assert capped_temperatures([0.0, 0.2, 0.4, 0.6, 0.8]) == [0.0, 0.2, 0.4]
+    assert capped_temperatures([0.0, 0.3]) == [0.0, 0.3]
+    assert capped_temperatures([0.9]) == [0.0] and capped_temperatures([]) == [0.0]
+    config = Config()
+    assert max(config.self_check.retry_temperatures) > RETRY_MAX_TEMPERATURE  # the old default
+    SelfCheck(config, placebook, codebook)
+    # The backend reads the careful retry's steps from the same setting.
+    assert config.self_check.retry_temperatures == [0.0, 0.2, 0.4]
+    config.self_check.retry_temperatures = [0.0, 0.2]
+    SelfCheck(config, placebook, codebook)
+    assert config.self_check.retry_temperatures == [0.0, 0.2]
 
 
 class FakeOllama:
@@ -181,6 +258,18 @@ def test_careful_retry_replaces_a_garbled_transcript(tmp_path, placebook, codebo
     assert call["check_status"] == FIXED
     assert call["check_notes"] is None
     assert call["first_transcript"] == "Engine 9711 to Zebulon Street"
+
+
+def test_retry_that_drops_the_street_is_thrown_away(tmp_path, placebook, codebook):
+    """End to end: the first try has a unit it got wrong and a street it got right; the surer retry leaves
+    the street out. The first try is kept and still marked unsure."""
+    first = Transcript("Engine 9711 to Northampton Street", -1.1)
+    backend = TwoTries(first, Transcript("Engine 2011 to the scene", -0.3))
+    call = run_call(tmp_path, placebook, codebook, backend)
+    assert backend.calls == [False, True]
+    assert call["transcript"] == "Engine 9711 to Northampton Street"
+    assert call["check_status"] == UNSURE
+    assert call["first_transcript"] is None
 
 
 def test_worse_retry_is_thrown_away(tmp_path, placebook, codebook):

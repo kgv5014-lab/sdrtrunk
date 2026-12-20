@@ -7,6 +7,11 @@ corrections.csv columns: heard, correct, talkgroup, hint, count, source.
 - count: how many times this correction was made on the Transcripts page.
 - source: "learned" for rows the page added, anything else for hand-made rows.
 Hand edits to the file apply without a restart.
+
+A fix made once on the page is saved as "seen once" and not used yet: one-off edits (a word that was
+wrong only in that call) would otherwise change that word in every later call on every talkgroup. The
+same fix made a second time turns it into "learned", used from then on. Rows learned before this rule,
+and hand-made rows, are used as they are.
 """
 
 import csv
@@ -22,6 +27,10 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 FIELDS = ("heard", "correct", "talkgroup", "hint", "count", "source")
+# A fix made on the page is used once it has been made this many times.
+LEARN_AFTER = 2
+LEARNED = "learned"
+WAITING = "seen once"
 # Longest phrase on either side that gets learned as one correction. Longer rewrites are one-offs.
 MAX_LEARN_WORDS = 4
 WORD = re.compile(r"[\w'-]+|[^\w\s]")
@@ -41,7 +50,12 @@ class Correction:
     talkgroup: str = ""
     hint: bool = True
     count: int = 1
-    source: str = "learned"
+    source: str = LEARNED
+
+    @property
+    def waiting(self) -> bool:
+        """Made once on the page and not used yet (see the module notes)."""
+        return self.source.lower() == WAITING and self.count < LEARN_AFTER
 
     def row(self) -> dict:
         return {"heard": self.heard, "correct": self.correct, "talkgroup": self.talkgroup,
@@ -131,8 +145,8 @@ class CorrectionBook:
 
     def _set(self, items: list[Correction]):
         self._items = items
-        # Longest first, so "never mind" wins over "never"
-        ordered = sorted(items, key=lambda c: len(c.heard), reverse=True)
+        # Longest first, so "never mind" wins over "never". Rows still waiting for a second fix are left out.
+        ordered = sorted((c for c in items if not c.waiting), key=lambda c: len(c.heard), reverse=True)
         self._patterns = [(re.compile(r"(?<![\w'-])" + r"\s+".join(map(re.escape, c.heard.split())) +
                                       r"(?![\w'-])", re.IGNORECASE), c) for c in ordered]
 
@@ -173,7 +187,7 @@ class CorrectionBook:
         self.reload_if_changed()
         seen, terms = set(), []
         for item in sorted(self._items, key=lambda c: c.count):
-            if item.hint and item.correct.lower() not in seen:
+            if item.hint and not item.waiting and item.correct.lower() not in seen:
                 seen.add(item.correct.lower())
                 terms.append(item.correct)
         return terms
@@ -194,7 +208,8 @@ class CorrectionBook:
         return True
 
     def learn(self, original: str, corrected: str) -> list[dict]:
-        """Records the word replacements between a transcript and Ken's correction of it.
+        """Records the word replacements between a transcript and Ken's correction of it. A new one waits
+        as "seen once"; made again, it becomes "learned" and is used from then on.
         Returns the corrections that were added or counted again."""
         pairs = learn_pairs(original, corrected)
         if not pairs or self.path is None:
@@ -208,8 +223,10 @@ class CorrectionBook:
                 if existing:
                     existing.count += 1
                     item = existing
+                    if item.source.lower() == WAITING and not item.waiting:
+                        item.source = LEARNED
                 else:
-                    item = Correction(heard, correct)
+                    item = Correction(heard, correct, source=WAITING)
                     self._items.append(item)
                 learned.append(item.row())
             self._set(self._items)
@@ -217,6 +234,8 @@ class CorrectionBook:
                 self._write()
             except OSError as e:
                 log.error("Could not save %s: %s", self.path, e)
-        if learned:
-            log.info("Learned corrections: %s", ", ".join(f"{r['heard']} -> {r['correct']}" for r in learned))
+        for waiting, what in ((False, "Learned corrections"), (True, "Corrections waiting for a second fix")):
+            rows = [r for r in learned if (r["source"] == WAITING) == waiting]
+            if rows:
+                log.info("%s: %s", what, ", ".join(f"{r['heard']} -> {r['correct']}" for r in rows))
         return learned

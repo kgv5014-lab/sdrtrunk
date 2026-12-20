@@ -67,6 +67,10 @@ try {
         $mainText.IndexOf('Invoke-PackageUpdate -TranscriberDir') -gt 0 -and
         $mainText.IndexOf('Invoke-PackageUpdate -TranscriberDir') -lt $mainText.IndexOf('Rebuild and reinstall anyway'))
     Check 'updater gets the code with Sync-Branch' ($mainText.Contains('Sync-Branch -Repo $repo -Branch $Branch'))
+    # T28: every gradlew call in the updater leaves no Gradle helper (admin java.exe) running after the build.
+    $gradleCalls = @([regex]::Matches($mainText, '&&\s*gradlew\.bat [^>"]*') | ForEach-Object { $_.Value })
+    Check 'updater runs gradlew with --no-daemon' (
+        $gradleCalls.Count -gt 0 -and @($gradleCalls | Where-Object { $_ -notmatch '--no-daemon' }).Count -eq 0) ($gradleCalls -join ' | ')
     Check 'updater no longer stops when GitHub cannot be reached' (-not $mainText.Contains('Check the internet connection'))
     Check 'updater shows the notes from getting the code' ($mainText.Contains('$sync.Notes | ForEach-Object { Note $_ }'))
     Check 'updater has the step header for local commits' ($mainText.Contains("Step 'Getting the code (commits on this PC, plus any new ones on GitHub)'"))

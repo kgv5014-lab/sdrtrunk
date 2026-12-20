@@ -92,8 +92,10 @@ function Invoke-Build {
         try { $last = [double](Get-Content $buildTimeFile -TotalCount 1) } catch { $last = $null }
     }
     if ($last) { Note "The last build took $(Format-Time $last)." } else { Note 'First timed build, so there is no estimate yet.' }
+    # --no-daemon: Gradle's background helper (an admin java.exe of about 450 MB) ends with the build instead of
+    # staying up to 3 hours. An update builds rarely, so a kept helper would never be reused anyway.
     $proc = Start-Process -FilePath 'cmd.exe' -NoNewWindow -PassThru `
-        -ArgumentList "/c cd /d `"$repo`" && gradlew.bat runtimeZipCurrent > `"$log`" 2>&1"
+        -ArgumentList "/c cd /d `"$repo`" && gradlew.bat --no-daemon runtimeZipCurrent > `"$log`" 2>&1"
     $null = $proc.Handle    # keeps the exit code readable after it ends
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $width = 79

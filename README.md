@@ -73,6 +73,11 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   the Performance settings page also goes back to the Java loop (after SDRTrunk restarts), along with every other
   vector operation.
   The benchmark: `.\gradlew.bat channelizerFilterBenchmark` (report in `build\channelizer-filter-benchmark.txt`).
+* SDRTrunk Plus: less memory churn with RTL-SDR dongles. Each block of samples from an RTL-SDR (or network) tuner
+  used to be turned into four new 64 KB arrays on its way into the channelizer, about 77 MB per second of throwaway
+  memory for four dongles at 2.4 MSPS, which made Java clean up its memory more often. Now each processing thread
+  reuses one array, so that path makes almost no throwaway memory (from about 262,000 bytes per block to under 200).
+  The audio and the decoded calls are exactly the same, bit for bit. Nothing to set up.
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

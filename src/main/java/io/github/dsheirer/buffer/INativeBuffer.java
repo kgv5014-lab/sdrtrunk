@@ -37,6 +37,12 @@ public interface INativeBuffer
 
     /**
      * Provides an iterator that converts the raw samples to interleaved complex samples format.
+     *
+     * The samples array of a returned element may be reused for a later element: it is only valid until the same
+     * thread next calls next() on an interleaved iterator (of this or another native buffer).  Consumers copy or
+     * convert each element before asking for the next one, never keep the array and never hand it to another thread.
+     * ByteNativeBuffer (RTL-SDR and network tuners) reuses one array per thread this way so the
+     * channelizer intake makes no new sample arrays per USB block (task T25).  Use iterator() where elements are kept.
      */
     Iterator<InterleavedComplexSamples> iteratorInterleaved();
 

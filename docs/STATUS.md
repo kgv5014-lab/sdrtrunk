@@ -80,7 +80,13 @@ The tray icon has not been running since 2026-12-16 (only tray start in Windows'
 The no-windows start (boot task) runs in session 0 and cannot show it; the updater only replaces a tray that is
 running; so only signing in, `start-tray.bat` or `start-everything.bat` bring it back.
 
-## Merged, not yet deployed
+## Deployed 2026-12-19 19:56 (master 6167b2db)
+
+The user ran `update-sdrtrunk-plus.bat` at 19:55 (the first run of the T17 updater). Checked at 19:57 from
+watchdog.log and the process list: `[tray] Tray icon started`; everything started once, with windows; T18 started
+the stopped transcriber at once ('nothing listens on port 3000, though it finished a call 71 s ago'); the tray,
+watchdog, transcriber and SDRTrunk all run unelevated (their command lines are readable from a normal window).
+Live since then:
 
 - T26 (2026-12-19): the watchdog no longer takes Gradle or test runs of SDRTrunk's code for a second SDRTrunk
   (it closed the live one three times on 2026-12-19). Needed before any Java work resumes.
@@ -89,6 +95,12 @@ running; so only signing in, `start-tray.bat` or `start-everything.bat` bring it
 - T17 (2026-12-17): every update ends with the tray icon running, and everything starts once, with windows or not
   as the tray's 'Open the windows when I'm signed in' says. After the first update with T17, check in Task Manager
   (Details, Elevated column) that the tray, watchdog, SDRTrunk and transcriber are not elevated.
+
+Left over: Gradle's daemon from the updater's build, elevated, about 450 MB, until its idle timeout (T28).
+
+## Merged, not yet deployed
+
+Nothing.
 
 ## Fixed 2026-12-15 (T10)
 

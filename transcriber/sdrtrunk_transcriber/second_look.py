@@ -285,7 +285,12 @@ class SecondLook:
             text = None
             for attempt in range(SWITCH_TRIES):
                 try:
-                    text = self.switch_path.read_text(encoding="utf-8")
+                    # utf-8-sig: Notepad's "UTF-8 with BOM" reads as written.
+                    text = self.switch_path.read_text(encoding="utf-8-sig")
+                    break
+                except UnicodeDecodeError:
+                    # Another encoding (Notepad's "Unicode" save) or stray bytes: not set, like bad JSON.
+                    text = ""
                     break
                 except FileNotFoundError:
                     self._last_switch = {}

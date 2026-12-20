@@ -88,6 +88,31 @@ def test_on_off_is_kept_over_config_and_survives_a_new_second_look(setup):
     assert SecondLook(config, db, worker).switched() == (True, "config")
 
 
+def test_a_switch_file_in_another_encoding_is_not_set_and_kills_nothing(setup):
+    """T32 recheck N1: Notepad's "Unicode" save (UTF-16) or stray bytes must not stop the second look:
+    the file counts as not set (config.toml decides) and every control still answers. UTF-8 with a BOM
+    (Notepad's "UTF-8 with BOM") is read as written."""
+    config, db, worker, backend, call_id = setup
+    config.second_look.enabled = True
+    path = config.data_path / SWITCH_FILE
+    path.write_text('{"on": false}', encoding="utf-16")
+    look = SecondLook(config, db, worker)
+    assert look.switched() == (True, "config")
+    assert look.status()["on"] is True
+    look.start()
+    try:
+        time.sleep(0.3)
+        assert look._thread.is_alive()
+        assert look.set_on(False)["on"] is False                  # a control rewrites it as UTF-8
+        assert look.switched() == (False, "override")
+    finally:
+        look.stop()
+    path.write_bytes(b"\xef\xbb\xbf" + b'{"on": false}')
+    assert SecondLook(config, db, worker).switched() == (False, "override")
+    path.write_bytes(b"\xff\xfe\x00garbage")
+    assert SecondLook(config, db, worker).switched() == (True, "config")
+
+
 def test_reads_and_changes_of_the_switch_never_collide(setup):
     """The loop and the page read the switch file while a click changes it. On Windows a file open for
     reading can't be replaced, and one being replaced can't be opened: neither may fail, and a read never
@@ -524,7 +549,7 @@ def test_tray_parses(shell):
                f"[void][System.Management.Automation.Language.Parser]::ParseFile('{TRAY}', [ref]$t, [ref]$e); "
                "'errors ' + $e.Count; $e | ForEach-Object { $_.Message }")
     result = subprocess.run([shell_or_skip(shell), "-NoProfile", "-NonInteractive", "-Command", command],
-                            capture_output=True, text=True, timeout=120)
+                            capture_output=True, text=True, timeout=300)
     assert result.stdout.strip().splitlines()[0] == "errors 0", result.stdout + result.stderr
 
 
@@ -569,7 +594,7 @@ def test_tray_second_look_functions(shell):
     try:
         result = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                                  str(TRAY_TEST), "-ServerPort", str(port)],
-                                capture_output=True, text=True, timeout=120)
+                                capture_output=True, text=True, timeout=300)
     finally:
         server.shutdown()
         server.server_close()

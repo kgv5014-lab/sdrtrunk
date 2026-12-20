@@ -85,12 +85,14 @@ HEADLESS_OPTS = "-Djava.awt.headless=true"
 SDRTRUNK_MAIN_CLASS = r"\sio\.github\.dsheirer\.gui\.SDRTrunk(\s|$)"
 SDRTRUNK_IMAGE_JAVA = r"\\sdr-trunk[^\\]*\\bin\\javaw?\.exe$"
 NOT_SDRTRUNK = r"org\.gradle|gradle-wrapper|GradleWorkerMain"
+# They go inside single-quoted PowerShell strings below.
+assert "'" not in SDRTRUNK_MAIN_CLASS + SDRTRUNK_IMAGE_JAVA + NOT_SDRTRUNK
 
 # Lists running SDRTrunk java processes as "pid|responding|java.exe path".
 SDRTRUNK_QUERY = (
     "Get-CimInstance Win32_Process -Filter \"Name='java.exe' OR Name='javaw.exe'\" | "
     "Where-Object { $c = [string]$_.CommandLine; $e = [string]$_.ExecutablePath; "
-    "($c -match '" + SDRTRUNK_MAIN_CLASS + "' -or $e -match '" + SDRTRUNK_IMAGE_JAVA + "') "
+    "($c -match '" + SDRTRUNK_MAIN_CLASS + "' -or ($c -eq '' -and $e -match '" + SDRTRUNK_IMAGE_JAVA + "')) "
     "-and $c -notmatch '" + NOT_SDRTRUNK + "' } | "
     "ForEach-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "
     "if ($p) { '{0}|{1}|{2}' -f $_.ProcessId, $p.Responding, $_.ExecutablePath } }"
@@ -100,7 +102,9 @@ SDRTRUNK_QUERY = (
 def is_sdrtrunk(command_line: str | None, executable: str | None) -> bool:
     """SDRTRUNK_QUERY's test for one java program, case-insensitive like PowerShell's -match."""
     c, e = command_line or "", executable or ""
-    return bool((re.search(SDRTRUNK_MAIN_CLASS, c, re.I) or re.search(SDRTRUNK_IMAGE_JAVA, e, re.I))
+    # The image's java.exe only counts when the command line can't be read (an elevated or other user's
+    # program): its java.exe also runs short tools such as "java -version" in a newly built image.
+    return bool((re.search(SDRTRUNK_MAIN_CLASS, c, re.I) or (not c and re.search(SDRTRUNK_IMAGE_JAVA, e, re.I)))
                 and not re.search(NOT_SDRTRUNK, c, re.I))
 
 # The transcriber's own Python processes (start-transcriber.bat runs "python -m sdrtrunk_transcriber"; the

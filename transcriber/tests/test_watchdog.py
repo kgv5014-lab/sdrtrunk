@@ -764,10 +764,15 @@ def test_sdrtrunk_itself_is_recognised():
     assert watchdog.is_sdrtrunk(LIVE_SDRTRUNK, IMAGE_JAVA)
     # Started some other way, e.g. upstream's launcher with the system java: the main class tells.
     assert watchdog.is_sdrtrunk('javaw -cp "C:\\sdrtrunk\\lib\\*" io.github.dsheirer.gui.SDRTrunk', JDK_JAVA)
-    # Its own image's java.exe, even with the main class out of sight (e.g. -jar).
-    assert watchdog.is_sdrtrunk("java.exe -jar sdrtrunk.jar", IMAGE_JAVA)
     # Command line unreadable (another user's or an elevated process): the image's java.exe still tells.
     assert watchdog.is_sdrtrunk(None, IMAGE_JAVA)
+    assert watchdog.is_sdrtrunk("", IMAGE_JAVA)
+
+
+def test_short_tools_run_with_an_image_java_are_not_sdrtrunk():
+    """T26 review: a newly built image's java.exe running "java -version" is not a second SDRTrunk."""
+    assert not watchdog.is_sdrtrunk('"' + IMAGE_JAVA + '" -version', IMAGE_JAVA)
+    assert not watchdog.is_sdrtrunk("E:\\sdr-trunk-jdk\\bin\\java.exe --list-modules", "E:\\sdr-trunk-jdk\\bin\\java.exe")
 
 
 def test_java_programs_that_only_mention_sdrtrunk_are_not_copies_of_it():

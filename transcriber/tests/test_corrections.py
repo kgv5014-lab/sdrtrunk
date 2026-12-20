@@ -284,6 +284,26 @@ def test_units_heard_lately_read_in_hint_order_are_no_echo():
     assert remove_junk(far, -0.6, prompt, not_echo=talkers) == ("Okay, Engine 2311, on scene.", ["hint echo"])
 
 
+def test_a_call_of_nothing_but_the_talkers_signs_is_an_echo_when_whisper_was_unsure():
+    """T29 review F2: on noise Whisper may write out the talkers' part of its prompt and nothing else.
+    That call is dropped when Whisper wasn't confident (the stock-phrase rule's bar); with any other word
+    in it, or with Whisper confident, the units are kept."""
+    prompt = ["Route 22", "10-4", "1746", "1750", "1783", "Engine 2311"]
+    talkers = ["1746", "1750", "1783"]
+    assert remove_junk("1746, 1750, 1783.", -0.9, prompt, not_echo=talkers) == ("", ["hint echo"])
+    assert remove_junk("1746, 1750, 1783.", None, prompt, not_echo=talkers) == ("", ["hint echo"])
+    # A talker run that reaches into the other kinds counts too: 1783 then Engine 2311 is the next term.
+    assert remove_junk("1750, 1783, Engine 2311.", -0.9, prompt, not_echo=talkers) == ("", ["hint echo"])
+    # Confident: a dispatcher reading out the units, kept.
+    assert remove_junk("1746, 1750, 1783.", -0.3, prompt, not_echo=talkers) == ("1746, 1750, 1783.", [])
+    # Unsure, but with words of its own: kept.
+    text = "1746, 1750, 1783, respond."
+    assert remove_junk(text, -0.9, prompt, not_echo=talkers) == (text, [])
+    # Not in hint order, or too short for a run: kept.
+    assert remove_junk("1783, 1746, 1750.", -0.9, prompt, not_echo=talkers) == ("1783, 1746, 1750.", [])
+    assert remove_junk("1746, 1750.", -0.9, prompt, not_echo=talkers) == ("1746, 1750.", [])
+
+
 # ---- the Edit button end to end
 
 class FixedBackend(Backend):

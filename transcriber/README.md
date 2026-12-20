@@ -1013,8 +1013,10 @@ failure") to On in the BIOS so it turns itself back on.
 
 * Whisper invents words on noise. `junk_filter` drops a whole call of "Thank you." heard with low
   confidence, cuts loops ("10-4, 10-4, 10-4...") to one copy, and removes counting runs and echoes of
-  the hint list. The units heard lately on the talkgroup are never taken for an echo, so a dispatcher
-  reading out three of them ("1746, 1750, 1783") keeps them.
+  the hint list. The units heard lately on the talkgroup are not taken for an echo, so a dispatcher
+  reading out three of them ("1746, 1750, 1783") keeps them. Only a call that is nothing but those units,
+  in the hint list's order, with Whisper unsure of it, is dropped as an echo. A unit that is also in your
+  vocabulary or learned hints is checked for echoes as before.
 * A "Thank you." or "Bye." tacked on at the end of real speech is dropped when Whisper itself marked it
   unlikely; one Whisper was sure of stays, as dispatchers really say it. (This one is done as Whisper's
   words come in, like "Thanks for watching", so it works with `junk_filter` off too.)

@@ -7,6 +7,7 @@ Five patterns show up in real radio calls:
 - Hint-list echoes: several terms from Whisper's own prompt, in prompt order, with nothing between. The
   units heard lately on the talkgroup (the hint list's talkers) don't count: a dispatcher reading out the
   units on the air ("1746, 1750, 1783") says them in the order they talked, which is the hint list's order.
+  Only a call that is nothing but those units in hint order, with Whisper unsure of it, is taken for an echo.
 - Foreign script: on noise Whisper sometimes writes Korean, Chinese, Cyrillic, Arabic and so on even
   when told the language is English.
 - A "Thank you." or "Bye." tacked on after real speech, on the squelch tail: dropped only when it is
@@ -172,11 +173,20 @@ def drop_prompt_echo(items: list[str], prompt_terms: list[str], not_echo=()) -> 
     return out
 
 
+def is_talker_echo(items: list[str], prompt_terms: list[str], not_echo=()) -> bool:
+    """True when the items are nothing but a hint-echo run that holds a talker's call sign: counted with
+    the talkers as hint terms, every item is in a run. Such a call names no one and says nothing else."""
+    skip = {_key(term) for term in not_echo}
+    return bool(items) and any(_item_key(item) in skip for item in items) and \
+        not drop_prompt_echo(items, prompt_terms)
+
+
 def remove_junk(text: str, confidence: float | None, prompt_terms: list[str],
                 stock_phrase_logprob: float = -0.7, english_only: bool = True,
                 not_echo=()) -> tuple[str, list[str]]:
     """Returns the transcript with made-up parts removed, and what was removed (for the log).
-    not_echo: hint terms the hint-echo rule leaves alone (the talkers' call signs, hints.Terms.talkers)."""
+    not_echo: hint terms the hint-echo rule leaves alone (the talkers' call signs, hints.Terms.talkers),
+    unless the whole call is nothing but them in hint order and Whisper wasn't confident (is_talker_echo)."""
     if not text:
         return text, []
     removed = []
@@ -196,6 +206,9 @@ def remove_junk(text: str, confidence: float | None, prompt_terms: list[str],
         items = step(items)
         if len(items) != before:
             removed.append(name)
+    # The talkers' signs alone, in hint order, as the whole call and with Whisper unsure: an echo after all.
+    if is_talker_echo(items, prompt_terms, not_echo) and (confidence is None or confidence < stock_phrase_logprob):
+        return "", removed + ["hint echo"]
     if not removed:
         return text, []
     if removed == ["foreign script"]:

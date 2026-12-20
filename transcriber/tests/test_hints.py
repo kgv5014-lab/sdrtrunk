@@ -6,6 +6,7 @@ from sdrtrunk_transcriber.backends import Transcript
 from sdrtrunk_transcriber.codes import CodeBook
 from sdrtrunk_transcriber.config import Config, HintsConfig
 from sdrtrunk_transcriber.db import Database
+from sdrtrunk_transcriber.junk import remove_junk
 from sdrtrunk_transcriber.hints import (PROMPT_CHARS, SHARES, LearnedHints, call_sign, fit, place_names, share_out,
                                         shares, unit_names, written)
 from sdrtrunk_transcriber.speakers import SCHEMA as SPEAKERS_SCHEMA, SpeakerBook, learned_signs
@@ -493,17 +494,32 @@ def test_a_sign_heard_once_is_not_hinted_and_alias_zero_is_no_sign(tmp_path):
 
 
 def test_the_hint_list_knows_its_talkers():
-    """T29: share_out says which kept terms came from the talkers list, cut or not, so the junk filter can
-    leave them alone. A term in two lists counts as a talker's."""
+    """T29: share_out says which kept terms came only from the talkers list, cut or not, so the junk filter
+    can leave them alone. A term another list offered too is no talker's here (T29 review F1): it was in
+    the prompt anyway, so an echo of it is still checked."""
     held = share_out(places=["Northampton Street"], codes=["10-4"], learned=["Medic 27"],
                      talkers=["1746", "Medic 27", "1783"])
     assert held.terms == ["Northampton Street", "10-4", "1746", "Medic 27", "1783"]
-    assert held.terms.talkers == {"1746", "medic 27", "1783"}
+    assert held.terms.talkers == {"1746", "1783"}
     held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
                      vocabulary=vocabulary(120), talkers=[f"Engine {200 + i}" for i in range(30)] + ["1783"])
     assert held.terms.talkers == {t.lower() for t in held.terms if t.startswith("Engine 2") or t == "1783"}
     assert "1783" in held.terms.talkers and "engine 200" not in held.terms.talkers   # cut: not in the list
     assert share_out(places=["Northampton Street"]).terms.talkers == frozenset()
+
+
+def test_a_talker_that_is_also_vocabulary_is_still_checked_for_echo():
+    """T29 review F1: Medic 7 talked lately and is in the vocabulary too. Three vocabulary units read back
+    in hint order are an echo, as they were before talker hints, though one of them is a talker."""
+    held = share_out(vocabulary=["Medic 5", "Medic 7", "Medic 9"], talkers=["Medic 7"])
+    assert held.terms.talkers == frozenset()
+    text = "Medic 5, Medic 7, Medic 9."
+    assert remove_junk(text, -0.3, held.terms, not_echo=held.terms.talkers) == \
+        remove_junk(text, -0.3, ["Medic 5", "Medic 7", "Medic 9"]) == ("", ["hint echo"])
+    # Cut to fit: the same, a talker another kind offered is never a talker here.
+    held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
+                     vocabulary=vocabulary(120) + ["Medic 7"], talkers=["1746", "Medic 7"])
+    assert "medic 7" not in held.terms.talkers and "1746" in held.terms.talkers
 
 
 def test_the_service_keeps_units_read_out_in_hint_order(tmp_path):

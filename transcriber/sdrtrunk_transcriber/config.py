@@ -207,6 +207,35 @@ class SelfCheckConfig:
 
 
 @dataclass
+class SecondLookConfig:
+    # At night, calls the self-check left "still unsure" get another careful Whisper try with hints from the
+    # calls around them, and the better version is kept (second_look.py). Off by default. Needs [self_check]
+    # on and a backend with careful retries (faster-whisper).
+    enabled: bool = False
+    # Local hours it works in; may wrap past midnight (23 -> 3).
+    start_hour: int = 1
+    end_hour: int = 5
+    # The most calls looked at in one night.
+    max_calls: int = 300
+    # Only calls at least this old (so the calls after them are in) and at most this old.
+    min_age_minutes: int = 30
+    max_age_hours: int = 24
+    # Calls on the same talkgroup this far either side give the hints.
+    neighbor_minutes: int = 10
+    # The call just before is given to Whisper as the words said last only if it is this recent.
+    previous_minutes: int = 2
+    # Room for those hints in the Whisper prompt, in characters.
+    hint_chars: int = 200
+    # Calls before and after shown to Ollama when it picks among Whisper's versions.
+    context_calls: int = 3
+    # A try starts only when no call has come in for this many seconds (a live call waits at most for one try).
+    quiet_seconds: int = 15
+    # Let the [summaries] Ollama model pick among Whisper's own versions (needs [summaries] on).
+    ollama: bool = True
+    ollama_timeout_s: float = 60.0
+
+
+@dataclass
 class SpeakersConfig:
     # Who is talking in each call, dispatch or a unit (see speakers.py). Off = no labels, and the map,
     # unit board and summaries read calls as before.
@@ -530,6 +559,7 @@ class Config:
     places: PlacesConfig = field(default_factory=PlacesConfig)
     hints: HintsConfig = field(default_factory=HintsConfig)
     self_check: SelfCheckConfig = field(default_factory=SelfCheckConfig)
+    second_look: SecondLookConfig = field(default_factory=SecondLookConfig)
     speakers: SpeakersConfig = field(default_factory=SpeakersConfig)
     map: MapConfig = field(default_factory=MapConfig)
     alerts: AlertsConfig = field(default_factory=AlertsConfig)

@@ -47,6 +47,17 @@ HEARTBEAT_FILE = "transcriber-heartbeat"
 SAMPLE_VOCABULARY = ["Dispatch", "Engine 12", "Medic 4", "Battalion 1", "10-4", "Main Street"]
 
 
+# call_versions.pass of the self-check's careful retry on a live call (the second look writes "second look").
+LIVE_PASS = "live"
+
+
+def version(how: str, text: str | None, result, problems: list[str], kept: bool) -> dict:
+    """One version of a call for the call_versions table: the finished text, what Whisper returned, its
+    confidence, what the self-check found, and whether the call log kept it."""
+    return {"how": how, "transcript": text, "transcript_raw": result.text, "confidence": result.confidence,
+            "problems": "; ".join(problems) or None, "kept": bool(kept)}
+
+
 def load_vocabulary(path: Path) -> list[str]:
     """One-term-per-line vocabulary, ignoring blanks and # comments."""
     if not path.exists():
@@ -95,6 +106,13 @@ class TranscriptionWorker:
         self._thread = threading.Thread(target=self._run, name="transcriber", daemon=True)
         self._stopping = threading.Event()
         self.ready = threading.Event()
+        # One Whisper run at a time: the live calls and the overnight second look (second_look.py) share the
+        # loaded model. Without the second look nobody waits on it.
+        self._whisper_lock = threading.Lock()
+        # A call is being worked on (_run), and when the last call came in (time.monotonic()), so the second
+        # look only starts a try while the transcriber is idle and the radio has been quiet a while.
+        self._busy = False
+        self.last_call_at = 0.0
         # Calls that waited while the transcriber was closed (progress.py; the server shares one).
         self.progress = Progress()
         # Logs what the program is doing when one call takes over a minute (stalls.py).
@@ -200,7 +218,53 @@ class TranscriptionWorker:
         return len(first)
 
     def submit(self, call_id: int):
+        self.last_call_at = time.monotonic()
         self._queue.put((self.rank(self.db.get_call(call_id)), next(self._order), call_id))
+
+    @property
+    def backend(self) -> Backend | None:
+        """The loaded Whisper backend, or None before it loaded (or when it could not start)."""
+        return self._backend
+
+    def idle(self) -> bool:
+        """Whether the transcriber has nothing to do: the model is loaded, no call is in hand or waiting
+        (a call taken from the queue counts until it is done), and it isn't stopping."""
+        return (self.ready.is_set() and self._backend is not None and not self._busy
+                and self._queue.unfinished_tasks == 0 and not self._backlog and not self._doing_backlog
+                and not self._stopping.is_set())
+
+    def transcribe(self, samples, prompt: str, careful: bool = False):
+        """Whisper, one run at a time (the second look shares the loaded model). careful: the self-check's
+        slower retry."""
+        if not self._whisper_lock.acquire(blocking=False):
+            live = threading.current_thread() is self._thread
+            if live:
+                # A live call waits for the one second-look try already running.
+                self.stalls.step("waiting for the second look's Whisper try")
+            self._whisper_lock.acquire()
+            if live:
+                self.stalls.step("Whisper")
+        try:
+            if careful:
+                return self._backend.transcribe(samples, prompt, careful=True)
+            return self._backend.transcribe(samples, prompt)
+        finally:
+            self._whisper_lock.release()
+
+    def clean_audio(self, call: dict, samples):
+        """The audio as Whisper hears it ([audio] clean), and the seconds of tones cut."""
+        tone_s = 0.0
+        if self.config.audio.clean:
+            samples, tone_s = audio.clean(samples, self.config.audio.remove_tones,
+                                          self.config.audio.reduce_hiss,
+                                          self.config.audio.presence_db)
+            if self.is_air(call) and self.config.air_transcripts.level_speakers:
+                samples = audio.level_speakers(samples)
+        return samples, tone_s
+
+    def finish(self, result, terms: list[str], call: dict, context: tuple) -> tuple[str, list[str]]:
+        """Whisper's text tidied the way a live call's is (_finish), for the second look."""
+        return self._finish(result, terms, call, context)
 
     def queue_size(self) -> int:
         return self._queue.qsize() + len(self._backlog)
@@ -250,12 +314,14 @@ class TranscriptionWorker:
                     return
                 self._new_in_a_row += 1
             try:
+                self._busy = True
                 self.stalls.begin(call_id)
                 self._process(call_id)
             except Exception as e:
                 log.exception("Call %s failed", call_id)
                 self.db.update_call(call_id, status="failed", error=str(e)[:500])
             finally:
+                self._busy = False
                 self.stalls.end()
                 self.progress.step(BACKLOG_JOB, call_id)
                 if from_backlog:
@@ -301,21 +367,15 @@ class TranscriptionWorker:
             log.info("Call %d TG %s (%.1fs): Morse station ID, hidden", call_id, call["talkgroup"], duration)
             return
 
-        tone_s = 0.0
         air = self.is_air(call)
-        if self.config.audio.clean:
-            samples, tone_s = audio.clean(samples, self.config.audio.remove_tones,
-                                          self.config.audio.reduce_hiss,
-                                          self.config.audio.presence_db)
-            if air and self.config.air_transcripts.level_speakers:
-                samples = audio.level_speakers(samples)
+        samples, tone_s = self.clean_audio(call, samples)
 
         started = time.perf_counter()
         context = (call["talkgroup_label"], call["talkgroup_group"])
         terms = self.prompt_terms(*context, call=call)
         prompt = ", ".join(terms)
         step("Whisper")
-        result = self._backend.transcribe(samples, prompt)
+        result = self.transcribe(samples, prompt)
         step("tidying the words")
         transcript, junk = self._finish(result, terms, call, context)
         check = {}
@@ -373,7 +433,7 @@ class TranscriptionWorker:
                                               "first_transcript": None}
         notes, first_transcript = "; ".join(problems), None
         if self.config.self_check.retry and self._backend.careful_retry:
-            retry = self._backend.transcribe(samples, prompt, careful=True)
+            retry = self.transcribe(samples, prompt, careful=True)
             retry_text, retry_junk = self._finish(retry, terms, call, context)
             retry_problems = self.selfcheck.problems(retry_text, retry.confidence, speech_s, *context,
                                                      county=county)
@@ -382,8 +442,13 @@ class TranscriptionWorker:
                 retry_problems = [reason] if reason else []
             log.info("Call %d self-check: %s; careful retry: %s", call["id"], notes,
                      "; ".join(retry_problems) or "looks fine")
-            if selfcheck.better((transcript, result.confidence, problems),
-                                (retry_text, retry.confidence, retry_problems)):
+            retry_won = selfcheck.better((transcript, result.confidence, problems),
+                                         (retry_text, retry.confidence, retry_problems))
+            # Both versions are kept, so retries can be judged later (E2 A4): the texts the rule compared.
+            self._keep_versions(call["id"], [
+                version("first try", transcript, result, problems, kept=not retry_won),
+                version("careful retry", retry_text, retry, retry_problems, kept=retry_won)])
+            if retry_won:
                 first_transcript = transcript
                 result, transcript, junk, problems = retry, retry_text, retry_junk, retry_problems
             notes = "; ".join(problems) or None
@@ -392,6 +457,14 @@ class TranscriptionWorker:
             "check_notes": notes,
             "first_transcript": first_transcript,
         }
+
+    def _keep_versions(self, call_id: int, versions: list[dict]):
+        """Saves the careful retry's versions (call_versions). A failure is logged: the call itself still
+        gets saved."""
+        try:
+            self.db.add_versions(call_id, LIVE_PASS, versions)
+        except Exception:
+            log.exception("Call %d: could not keep both versions of the careful retry", call_id)
 
     def _finish(self, result, terms: list[str], call: dict, context: tuple) -> tuple[str, list[str]]:
         """Whisper's text cleaned up: junk removed, then places, codes and Ken's own fixes."""

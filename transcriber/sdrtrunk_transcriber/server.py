@@ -35,7 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from starlette.datastructures import UploadFile
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import audio, incident_audio, live, settings_page, share, webapp
+from . import audio, incident_audio, live, second_look as second_looks, settings_page, share, webapp
 from .alerts import Alerter
 from .backends import create_backend
 from .codes import CodeBook
@@ -58,6 +58,7 @@ from .recaps import RecapMaker, to_api as recap_to_api
 from .summaries import OUTCOMES, Summarizer, attach as attach_summary, attach_updates, incident_basis
 from .signal_quality import SignalWatch
 from .recordings import RecordingCleanup
+from .second_look import SecondLook
 from .scan_focus import toned_out
 from .tones import ToneFinder
 from .units import UnitBoard
@@ -397,12 +398,22 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         app.state.units = units
         app.state.signal = SignalWatch(config.signal, db, alerter) if config.signal.enabled else None
         app.state.speakers = speakers
+        # At night, calls still unsure get another careful try with hints from the calls around them
+        # (second_look.py), on the Whisper model the worker loaded.
+        second_look = SecondLook(config, db, worker) if config.second_look.enabled else None
+        if second_look:
+            # A changed transcript gets what a hand fix gets (speakers, the map), without learning corrections.
+            second_look.on_changed = lambda call_id: _after_fix(app, call_id, db.get_call(call_id))
+            second_look.start()
+        app.state.second_look = second_look
         log.info("Listening for SDRTrunk uploads at http://%s:%d/api/call-upload",
                  config.server.host, config.server.port)
         yield
         # Each stops after the work in hand; what was still waiting is picked up from the call log at the
-        # next start. The phone alerts go last, as the others may still send one.
-        stopped = [worker.stop(), recordings.stop()]
+        # next start. The phone alerts go last, as the others may still send one. The second look goes first,
+        # so it never holds Whisper while the transcriber finishes its call.
+        stopped = [second_look.stop()] if second_look else []
+        stopped += [worker.stop(), recordings.stop()]
         if aircraft:
             stopped.append(aircraft.stop())
         if traffic:
@@ -424,10 +435,48 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
             # closes it on exit instead, and what that worker didn't save is done again at the next start.
             log.warning("Leaving the call log open for the work still in hand")
 
+    def _after_fix(app: FastAPI, call_id: int, call: dict | None):
+        """What follows a changed transcript (a hand fix, a second look or its Undo): the aviation match, who
+        is talking, and the map for a call it couldn't place before."""
+        if call is None:
+            return
+        if app.state.aviation and call.get("air"):
+            # A fixed call sign may match a different plane.
+            app.state.aviation.call_done(call_id, alert=False)
+        if app.state.speakers:
+            app.state.speakers.apply(call_id, learn=False)
+        # A fixed street name may put a call on the map that wasn't placed before.
+        map_worker = app.state.map_worker
+        if map_worker and call["map_status"] in ("none", "follow-up"):
+            app.state.db.set_map_status(call_id, None)
+            map_worker.submit(call_id)
+
+    def _dress_calls(app: FastAPI, calls: list[dict], answers) -> list[dict]:
+        """Call log rows as the page gets them: aircraft, code labels, incident, summary, second look."""
+        db = app.state.db
+        _aircraft_of(calls)
+        codebook = app.state.codebook
+        # Labels follow codes.csv, so edits to it apply to old calls too (_Answers).
+        for call in calls:
+            call["codes"] = answers.codes(codebook, call)
+            # What the page shows of the second look; the columns Undo puts back stay here.
+            call["second_look"] = second_looks.page_view(call.get("second_look"))
+        if app.state.map_worker:
+            # Which incident on the map each call is in, for the dashboard's "Show on map".
+            incidents = db.incidents_of_calls([call["id"] for call in calls])
+            for call in calls:
+                call["incident_id"] = incidents.get(call["id"])
+        if app.state.summarizer:
+            summaries = db.summaries("call", [call["id"] for call in calls])
+            for call in calls:
+                attach_summary(summaries, call)
+        return calls
+
     app = FastAPI(title="SDRTrunk transcriber", lifespan=lifespan)
     app.add_middleware(_CompressText)
     app.state.live = live.LiveHub(live.AviationMute(config, data_path)) if config.listen.enabled else None
     app.state.zone_watch = None
+    app.state.second_look = None
 
     async def call_upload(request: Request):
         form = await request.form()
@@ -593,23 +642,8 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
     def list_calls(request: Request, q: str = "", talkgroup: str = "", source: str = "",
                    before_id: int | None = None, limit: int = 100):
         def make():
-            db = request.app.state.db
-            calls = db.search(q, talkgroup, source, before_id, limit)
-            _aircraft_of(calls)
-            codebook = request.app.state.codebook
-            # Labels follow codes.csv, so edits to it apply to old calls too (_Answers).
-            for call in calls:
-                call["codes"] = answers.codes(codebook, call)
-            if request.app.state.map_worker:
-                # Which incident on the map each call is in, for the dashboard's "Show on map".
-                incidents = db.incidents_of_calls([call["id"] for call in calls])
-                for call in calls:
-                    call["incident_id"] = incidents.get(call["id"])
-            if request.app.state.summarizer:
-                summaries = db.summaries("call", [call["id"] for call in calls])
-                for call in calls:
-                    attach_summary(summaries, call)
-            return _Json(calls)
+            calls = request.app.state.db.search(q, talkgroup, source, before_id, limit)
+            return _Json(_dress_calls(request.app, calls, answers))
 
         answers = request.app.state.answers.view()
         return answers.get(("calls", q, talkgroup, source, before_id, limit), make).respond(request)
@@ -629,6 +663,8 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         def make():
             calls = request.app.state.db.search(q, talkgroup, "", before_id, limit, aviation=True)
             _aircraft_of(calls)
+            for call in calls:
+                call["second_look"] = second_looks.page_view(call.get("second_look"))
             emergency = request.app.state.aviation
             for call in calls:
                 call["emergency"] = bool(emergency and emergency.urgent(call))
@@ -659,17 +695,25 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         original = call["transcript"] or ""
         learned = request.app.state.corrections.learn(original, text) if body.get("learn", True) else []
         db.update_call(call_id, transcript=text, corrected_at=int(time.time()), status="done", error=None)
-        if request.app.state.aviation and call.get("air"):
-            # A fixed call sign may match a different plane.
-            request.app.state.aviation.call_done(call_id, alert=False)
-        if request.app.state.speakers:
-            request.app.state.speakers.apply(call_id, learn=False)
-        # A fixed street name may put a call on the map that wasn't placed before.
-        map_worker = request.app.state.map_worker
-        if map_worker and call["map_status"] in ("none", "follow-up"):
-            db.set_map_status(call_id, None)
-            map_worker.submit(call_id)
+        _after_fix(request.app, call_id, call)
         return {"id": call_id, "transcript": text, "learned": learned}
+
+    @app.post("/api/calls/{call_id}/second-look/undo")
+    def undo_second_look(request: Request, call_id: int):
+        """Puts back the transcript the overnight second look replaced (the call log's Undo). Works with
+        [second_look] off too, so a night's changes can still be undone."""
+        db = request.app.state.db
+        if db.get_call(call_id) is None:
+            raise HTTPException(404)
+        result = second_looks.undo(db, call_id)
+        if result == "nothing":
+            raise HTTPException(409, "Nothing to undo")
+        if result == "changed since":
+            raise HTTPException(409, "Fixed by hand since the second look; nothing was changed")
+        call = db.get_call(call_id)
+        _after_fix(request.app, call_id, call)
+        answers = request.app.state.answers.view()
+        return {"id": call_id, "call": jsonable_encoder(_dress_calls(request.app, [dict(call)], answers)[0])}
 
     @app.get("/api/corrections")
     def list_corrections(request: Request):

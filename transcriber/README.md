@@ -792,7 +792,40 @@ the first try had right is never kept, and neither is one that just leaves out a
 **rechecked** (the second try came out clean, with the first try shown underneath) or **still unsure** with
 what looked wrong, so you know which calls to listen to. Only flagged calls take the extra second or two.
 Settings are under `[self_check]` in config.toml; `enabled = false` turns it off, `retry = false` only
-marks the calls.
+marks the calls. Both versions of every careful retry (the one kept and the one thrown away, each with
+Whisper's confidence and what looked wrong) are saved in the call log's database, in a table of their own,
+so it can be checked later how often the retry really helps. The call log page doesn't show them.
+
+### Overnight second look
+
+When a call comes in, Whisper only knows what was said before it. By night, the calls after it are in too.
+The second look uses that: between 1:00 and 5:00 it takes the calls marked **still unsure** in the last
+24 hours and runs each through Whisper once more, carefully, with the streets and units of the calls around
+it on the same talkgroup (and of its incident on the map) as hints, and once more with the call just before
+it as the words said last. The self-check scores each new version. A new version replaces the call log's
+only when it is really better, by the same rule as the careful retry (it never wins by leaving out a street
+or unit). When call summaries are on, the Ollama model also picks among Whisper's own versions; it never
+writes words of its own, and a version that just copies words from another call is never used.
+
+- **Off by default.** To turn it on, copy the `[second_look]` section from `config.example.toml` into
+  `config.toml` (replace any older, commented-out `[second_look]` lines you have) and set
+  `enabled = true`, then restart the transcriber. It needs the self-check on and the faster-whisper
+  backend.
+- **It never gets in the way of live calls.** It uses the Whisper model already loaded, one run at a time,
+  and starts a try only when the transcriber has nothing to do and no call has come in for 15 seconds
+  (`quiet_seconds`). A call that comes in waits at most for the one try already running (a few seconds).
+- **Night hours and amount:** `start_hour` and `end_hour` (local time, may wrap past midnight), and at
+  most `max_calls` calls a night (300). The log says how many were looked at and changed when the hours end.
+- **On the call log** a changed call is marked **second look** (hover for how), shows "before the second
+  look:" with the old text, and has an **Undo** link that puts the old text back. Undo does nothing if you
+  fixed the call by hand since; your fix stays. A call is looked at only once, also after an Undo.
+- A changed call gets what a hand fix gets: who is talking is worked out again, and a call that wasn't on
+  the map is tried again. Its call summary is not rewritten.
+- Every version Whisper made at night is kept in the database, like the careful retry's.
+
+To see what it would do without changing anything, double-click **second-look.bat** (the 20 newest unsure
+calls; `second-look.bat 50` for 50). It opens a report in your browser. The transcriber can keep running,
+but this loads a second copy of Whisper (about 1.5 GB on the card) while it works, so run it at a quiet time.
 
 ## Call summaries
 

@@ -2,6 +2,7 @@
 
 import math
 import shutil
+import sqlite3
 import time
 from pathlib import Path
 
@@ -339,3 +340,52 @@ def test_self_check_off(tmp_path, placebook, codebook):
     call = run_call(tmp_path, placebook, codebook, backend, enabled=False)
     assert backend.calls == [False]
     assert call["check_status"] is None
+
+
+# Both versions of every careful retry are kept (E2 A4), in call_versions.
+
+def versions_of(tmp_path, call):
+    db = Database(tmp_path / "data" / "calls.db")
+    try:
+        return [{k: v[k] for k in ("pass", "how", "transcript", "transcript_raw", "confidence", "problems", "kept")}
+                for v in db.versions(call["id"])]
+    finally:
+        db.close()
+
+
+def test_retry_that_wins_keeps_the_first_try(tmp_path, placebook, codebook):
+    call = run_call(tmp_path, placebook, codebook, TwoTries(GARBLED, CLEAN))
+    assert call["transcript"] == "Engine 2011 to Northampton Street"
+    assert versions_of(tmp_path, call) == [
+        {"pass": "live", "how": "first try", "transcript": "Engine 9711 to Zebulon Street",
+         "transcript_raw": "Engine 9711 to Zebulon Street", "confidence": -1.1,
+         "problems": 'Whisper unsure; unknown street "Zebulon Street"; unknown unit "Engine 9711"', "kept": 0},
+        {"pass": "live", "how": "careful retry", "transcript": "Engine 2011 to Northampton Street",
+         "transcript_raw": "Engine 2011 to Northampton Street", "confidence": -0.4, "problems": None, "kept": 1}]
+
+
+def test_retry_that_loses_is_kept_too(tmp_path, placebook, codebook):
+    first = Transcript("Engine 9711 to Northampton Street", -1.1)
+    call = run_call(tmp_path, placebook, codebook, TwoTries(first, Transcript("Engine 2011 to the scene", -0.3)))
+    # The call log is as before.
+    assert call["transcript"] == "Engine 9711 to Northampton Street" and call["first_transcript"] is None
+    kept = versions_of(tmp_path, call)
+    assert [(v["how"], v["kept"]) for v in kept] == [("first try", 1), ("careful retry", 0)]
+    assert kept[1]["transcript"] == "Engine 2011 to the scene" and kept[1]["confidence"] == -0.3
+    assert kept[1]["problems"] is None
+
+
+def test_no_versions_without_a_retry(tmp_path, placebook, codebook):
+    call = run_call(tmp_path / "clean", placebook, codebook, TwoTries(CLEAN, GARBLED))
+    assert versions_of(tmp_path / "clean", call) == []
+    call = run_call(tmp_path / "off", placebook, codebook, TwoTries(GARBLED, CLEAN), retry=False)
+    assert versions_of(tmp_path / "off", call) == []
+
+
+def test_call_is_saved_when_keeping_versions_fails(tmp_path, placebook, codebook, monkeypatch):
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Database, "add_versions", broken)
+    call = run_call(tmp_path, placebook, codebook, TwoTries(GARBLED, CLEAN))
+    assert call["status"] == "done" and call["transcript"] == "Engine 2011 to Northampton Street"

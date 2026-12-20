@@ -304,6 +304,49 @@ def test_learned_hints_are_not_counted_again_for_the_old_call(setup, monkeypatch
     assert len(counted) == 1
 
 
+def test_a_count_made_by_the_look_stays_fresh_for_the_next_live_call(setup, monkeypatch):
+    """Recheck N1: the look counted for the clock's time (a float), so a live call that started a few seconds
+    before it (call_time in whole seconds) looked older than the count and counted again (4-9 s on the real
+    call log). The look counts for the start of the newest call seen."""
+    config, db, worker, backend, call_id = setup
+    now = int(time.time())
+    for i in range(3):
+        heard = db.insert_call({**BASE, "received_at": now - 600 - i, "call_time": now - 600 - i,
+                                "audio_path": f"calls/m{i}.wav"})
+        db.update_call(heard, status="done", transcript="Medic 2081 responding")
+    # A live call comes in (no learned hints yet, so nothing is counted for it).
+    newest = db.insert_call({**BASE, "received_at": now - 30, "call_time": now - 30, "audio_path": "calls/1.wav"})
+    worker.submit(newest)
+    assert worker.wait_idle()
+    worker.last_call_at = 0.0     # the radio has been quiet since
+    learned = LearnedHints(config.data_path / "calls.db", config.hints)
+    counted = []
+    build = learned._build_history
+    monkeypatch.setattr(learned, "_build_history", lambda when: counted.append(when) or build(when))
+    worker.hints = learned
+    context = (BASE["talkgroup_label"], BASE["talkgroup_group"])
+
+    # Nothing counted yet: the look counts, for the newest call's start.
+    assert SecondLook(config, db, worker).look(call_id)["changed"]
+    assert counted == [now - 30]
+    # A live call that started a few seconds before now finds that count fresh.
+    terms = worker.prompt_terms(*context, call={**BASE, "id": None, "call_time": now - 5})
+    assert "Medic 2081" in terms
+    assert counted == [now - 30]
+
+
+def test_the_look_counts_for_the_clock_before_any_call(setup, monkeypatch):
+    config, db, worker, backend, call_id = setup
+    learned = LearnedHints(config.data_path / "calls.db", config.hints)
+    counted = []
+    build = learned._build_history
+    monkeypatch.setattr(learned, "_build_history", lambda when: counted.append(when) or build(when))
+    worker.hints = learned
+    before = time.time()
+    worker._learned({**BASE, "call_time": int(before) - 3600}, later=True)
+    assert len(counted) == 1 and counted[0] >= before
+
+
 def test_learned_hints_off_gives_the_look_none(setup):
     config, db, worker, backend, call_id = setup
     config.hints.enabled = False

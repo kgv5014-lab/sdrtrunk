@@ -114,6 +114,9 @@ class TranscriptionWorker:
         # look only starts a try while the transcriber is idle and the radio has been quiet a while.
         self._busy = False
         self.last_call_at = 0.0
+        # The latest start time (call_time) of the calls come in or transcribed live, or None: the second look
+        # asks LearnedHints about it (see _learned).
+        self._newest_call_time: float | None = None
         # Calls that waited while the transcriber was closed (progress.py; the server shares one).
         self.progress = Progress()
         # Logs what the program is doing when one call takes over a minute (stalls.py).
@@ -164,14 +167,18 @@ class TranscriptionWorker:
         again (later) takes the most heard places and units as counted for now, which LearnedHints keeps
         between calls: asked about the old call's time, it would count the call log again (seconds each
         time), and once more for the next live call. The incidents of the hour come from the old call's time,
-        as it had them live."""
+        as it had them live.
+        "Now" is the start of the newest call seen, not the clock: a count made for the clock's time would look
+        newer than the next live call (its call_time is when it started, in whole seconds), which would then
+        count again and wait seconds for it. Before any call is seen, the clock's time."""
         if not later:
+            self._saw(call)
             return self.hints.terms(call.get("talkgroup"), call.get("call_time"))
         learned = self.hints
         if not learned.config.enabled or learned.config.prompt_chars <= 0:
             return []
         # terms() gives them least important first; most important first here, as fit() takes them.
-        heard = list(reversed(learned.terms(call.get("talkgroup"), None, live=False)))
+        heard = list(reversed(learned.terms(call.get("talkgroup"), self._newest_call_time, live=False)))
         try:
             active = learned.active(call["call_time"]) if call.get("call_time") else []
         except sqlite3.Error as e:
@@ -239,9 +246,17 @@ class TranscriptionWorker:
                     return i
         return len(first)
 
+    def _saw(self, call: dict | None):
+        """Keeps the newest call_time seen (see _learned)."""
+        when = call.get("call_time") if call else None
+        if when and (self._newest_call_time is None or when > self._newest_call_time):
+            self._newest_call_time = when
+
     def submit(self, call_id: int):
         self.last_call_at = time.monotonic()
-        self._queue.put((self.rank(self.db.get_call(call_id)), next(self._order), call_id))
+        call = self.db.get_call(call_id)
+        self._saw(call)
+        self._queue.put((self.rank(call), next(self._order), call_id))
 
     @property
     def backend(self) -> Backend | None:

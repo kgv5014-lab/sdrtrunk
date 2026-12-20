@@ -141,6 +141,8 @@ T31 logs Bark's answer for every alert.
 ## Merged, not yet deployed
 
 - T31 (2026-12-20): every phone alert logs what Bark and ntfy.sh answered (transcriber.log, 'Phone alerts:').
+- T32 (2026-12-20): the second look can be switched on or off, run now or paused from the tray's Second look
+  menu or the call log's status line, without a restart.
 
 ## Fixed 2026-12-15 (T10)
 

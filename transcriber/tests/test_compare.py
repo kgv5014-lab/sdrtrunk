@@ -53,6 +53,35 @@ def test_compare_hints_runs_with_and_without_learned_hints(tmp_path):
     backend.transcribe = lambda samples, prompt: prompts.append(prompt) or original(samples, prompt)
     rows, summary = compare(config, backend, 10, hints=True)
     assert summary["calls"] == 2 and summary["hints"]
-    # Engine 2311 was heard only twice before, under min_count, so both sides got the same prompt.
-    assert len(prompts) == 4 and prompts[0] == prompts[1]
+    # Engine 2311 was heard only twice before, under min_count, so the learned hints add only the talker
+    # (T29): the test call's alias ENGINE 12 is its call sign. No other lists, so that is all there is.
+    assert prompts == ["", "Engine 12", "", "Engine 12"]
     assert "without learned hints" in report(rows, summary, "fake")
+
+
+def test_compare_hints_scores_the_units_heard_lately(tmp_path):
+    """T29: compare-hints gives each call the talkers it had at its time, the unit talking and the units
+    heard on its talkgroup in the minutes before, like the service (worker.prompt_terms)."""
+    config = Config()
+    config.base_dir = tmp_path
+    backend = FixedBackend("Copy, 1746, 1750, 1783, meet at the lot.")
+    with TestClient(create_app(config, backend_factory=lambda _c: backend)) as client:
+        for when, source, alias in ((1792656700, "1117046", "1746"), (1792656760, "1117050", "1750"),
+                                    (1792656843, "1117083", "1783")):
+            post(client, sdrtrunk_body({**CALL, "dateTime": str(when), "source": source, "talkerAlias": alias},
+                                       make_mp3(2.0)))
+        assert client.app.state.worker.wait_idle()
+        saved = client.get("/api/calls").json()
+    # The service kept the units read out (no hint echo) and so does compare.
+    assert {c["transcript"] for c in saved} == {"Copy, 1746, 1750, 1783, meet at the lot."}
+
+    prompts = []
+    original = backend.transcribe
+    backend.transcribe = lambda samples, prompt: prompts.append(prompt) or original(samples, prompt)
+    rows, _summary = compare(config, backend, 10, hints=True)
+    newest = rows[0]
+    assert newest["call"]["talker_alias"] == "1783"
+    # Newest call first: without learned hints, then with them, the units heard lately and the talker last.
+    assert not {"1746", "1750", "1783"} & set(prompts[0].split(", "))
+    assert prompts[1].split(", ")[-3:] == ["1746", "1750", "1783"]
+    assert newest["after"] == "Copy, 1746, 1750, 1783, meet at the lot."

@@ -10,7 +10,7 @@ import requests
 
 from . import audio
 from .config import Config
-from .junk import is_english
+from .junk import drop_trailing_stock, is_english
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,12 @@ HALLUCINATIONS = {
     "you",
     ".",
 }
+
+
+# A "Thank you."-style last segment after real speech is dropped when Whisper's confidence in it is under
+# this (junk.drop_trailing_stock). The backends pass [transcription] stock_phrase_logprob, the whole-call rule's
+# setting, whose default this is.
+STOCK_PHRASE_LOGPROB = -0.7
 
 
 @dataclass
@@ -68,8 +74,10 @@ class Backend:
 
 
 def clean_segments(segments: list[Segment], no_speech_threshold: float,
-                   log_prob_threshold: float) -> Transcript:
-    """Drops segments Whisper flags as probably-not-speech and known hallucinated phrases."""
+                   log_prob_threshold: float, stock_phrase_logprob: float = STOCK_PHRASE_LOGPROB) -> Transcript:
+    """Drops segments Whisper flags as probably-not-speech and known hallucinated phrases, and a
+    "Thank you."-style last segment after real speech that Whisper marked unlikely (its confidence under
+    stock_phrase_logprob or its no-speech chance over no_speech_threshold; junk.drop_trailing_stock)."""
     kept = []
     for seg in segments:
         text = seg.text.strip()
@@ -83,6 +91,7 @@ def clean_segments(segments: list[Segment], no_speech_threshold: float,
         if re.sub(r"\s+", " ", text.lower()) in HALLUCINATIONS:
             continue
         kept.append(Segment(text, seg.avg_logprob, seg.no_speech_prob))
+    kept, _ = drop_trailing_stock(kept, stock_phrase_logprob, no_speech_threshold)
 
     text = " ".join(seg.text for seg in kept).strip()
     probs = [seg.avg_logprob for seg in kept if seg.avg_logprob is not None]
@@ -162,6 +171,7 @@ class FasterWhisperBackend(Backend):
         return clean_segments(
             [Segment(s.text, s.avg_logprob, s.no_speech_prob) for s in segments],
             tc.no_speech_threshold, tc.log_prob_threshold,
+            tc.stock_phrase_logprob,
         )
 
 
@@ -210,6 +220,7 @@ class WhisperCppBackend(Backend):
         return clean_segments(
             [Segment(s.get("text", ""), s.get("avg_logprob"), s.get("no_speech_prob")) for s in segments],
             tc.no_speech_threshold, tc.log_prob_threshold,
+            tc.stock_phrase_logprob,
         )
 
 

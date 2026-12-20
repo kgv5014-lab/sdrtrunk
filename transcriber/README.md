@@ -927,7 +927,8 @@ Recording, streaming, the map, the phone pages and alerts all work as usual. It 
   (start-everything.bat, the tray's Start with windows) always wins: if the no-window boot one is
   running, it is stopped and everything is started again with windows. A boot one that finds a watchdog
   already running leaves it be. And if two SDRTrunks are ever running at once (each gets "access
-  denied" on the dongles the other holds), the watchdog closes both and starts one.
+  denied" on the dongles the other holds), the watchdog closes both and starts one. Only SDRTrunk itself
+  counts: other Java programs, such as a build or test run of SDRTrunk's code, are left alone.
 * **Never hidden:** run boot-off.bat (the tray icon stays) and then autostart-on.bat. Everything then
   starts with windows a minute after you sign in, and nothing starts before you sign in.
 * **Stop all** (tray menu) stops SDRTrunk, the transcriber, Ollama and the watchdog, and nothing starts

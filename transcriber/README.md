@@ -819,6 +819,8 @@ writes words of its own, and a version that just copies words from another call 
 - **On the call log** a changed call is marked **second look** (hover for how), shows "before the second
   look:" with the old text, and has an **Undo** link that puts the old text back. Undo does nothing if you
   fixed the call by hand since; your fix stays. A call is looked at only once, also after an Undo.
+  If the new text had put the call on the map, Undo leaves it there; if that place is wrong, use
+  **Remove from map** in its popup on the map.
 - A changed call gets what a hand fix gets: who is talking is worked out again, and a call that wasn't on
   the map is tried again. Its call summary is not rewritten.
 - Every version Whisper made at night is kept in the database, like the careful retry's.

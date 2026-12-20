@@ -23,6 +23,7 @@ from sdrtrunk_transcriber.backends import Backend, Transcript
 from sdrtrunk_transcriber.codes import CodeBook
 from sdrtrunk_transcriber.config import Config, _apply, load_config
 from sdrtrunk_transcriber.db import Database
+from sdrtrunk_transcriber.hints import LearnedHints
 from sdrtrunk_transcriber.places import PlaceBook
 from sdrtrunk_transcriber.second_look import (PASS, SecondLook, decide, echoes, hindsight_terms, keeps_names,
                                               page_view, undo, with_incident, with_previous)
@@ -270,6 +271,44 @@ def test_hint_from_a_later_call_fixes_it(setup):
     assert backend.prompts[-1][0].endswith("Station 20 respond, Fire Dispatch copy")
     # Not looked at twice.
     assert db.second_look_candidates(0, int(time.time()), 10) == []
+
+
+def test_learned_hints_are_not_counted_again_for_the_old_call(setup, monkeypatch):
+    """Review F1: asked about the old call's time, LearnedHints counted the call log again (seconds each time)
+    and once more for the next live call. The look uses the count made for now, and the hour's incidents of
+    the old call's time."""
+    config, db, worker, backend, call_id = setup
+    now = int(time.time())
+    for i in range(3):
+        heard = db.insert_call({**BASE, "received_at": now - 600 - i, "call_time": now - 600 - i,
+                                "audio_path": f"calls/m{i}.wav"})
+        db.update_call(heard, status="done", transcript="Medic 2081 responding")
+    learned = LearnedHints(config.data_path / "calls.db", config.hints)
+    counted, asked = [], []
+    build, active = learned._build_history, learned.active
+    monkeypatch.setattr(learned, "_build_history", lambda when: counted.append(when) or build(when))
+    monkeypatch.setattr(learned, "active", lambda when: asked.append(when) or active(when))
+    worker.hints = learned
+    context = (BASE["talkgroup_label"], BASE["talkgroup_group"])
+
+    assert "Medic 2081" in worker.prompt_terms(*context, call={**BASE, "id": None, "call_time": time.time()})
+    assert len(counted) == 1
+    backend.prompts.clear()
+    assert SecondLook(config, db, worker).look(call_id)["changed"]
+    assert len(counted) == 1
+    # Both tries still had the learned hints, and the incidents of the hour before the old call.
+    assert len(backend.prompts) == 2 and all("Medic 2081" in prompt for prompt, _ in backend.prompts)
+    assert db.get_call(call_id)["call_time"] in asked
+    # The next live call finds the count still fresh.
+    worker.prompt_terms(*context, call={**BASE, "id": None, "call_time": time.time()})
+    assert len(counted) == 1
+
+
+def test_learned_hints_off_gives_the_look_none(setup):
+    config, db, worker, backend, call_id = setup
+    config.hints.enabled = False
+    worker.hints = LearnedHints(config.data_path / "calls.db", config.hints)
+    assert worker._learned({**BASE, "call_time": time.time()}, later=True) == []
 
 
 def test_undo_puts_everything_back(setup):
@@ -692,6 +731,37 @@ def test_call_log_shows_it_and_undo_works(tmp_path):
         again = client.post(f"/api/calls/{call_id}/second-look/undo")
         assert again.status_code == 409 and again.json()["detail"] == "Nothing to undo"
         assert client.post("/api/calls/99999/second-look/undo").status_code == 404
+
+
+class FakeMap:
+    def __init__(self):
+        self.submitted = []
+
+    def submit(self, call_id):
+        self.submitted.append(call_id)
+
+
+def test_undo_and_the_map(tmp_path):
+    """Review F2: after an Undo, a call the map couldn't place is looked at again from the old text; a call
+    already on the map stays where it is (README: Remove from map on the map takes it off)."""
+    config = server_config(tmp_path, enabled=False)
+    with TestClient(create_app(config, backend_factory=lambda _c: Hindsight())) as client:
+        db = client.app.state.db
+        fake = client.app.state.map_worker = FakeMap()
+        ids = {}
+        for status in ("none", "placed"):
+            call_id = db.insert_call({**BASE, "received_at": 1, "call_time": 1, "audio_path": "calls/x.wav"})
+            note = {"at": 1, "changed": True, "how": "hints from the calls around", "picked_by": "checks",
+                    "reason": None, "after": "night text",
+                    "before": {"transcript": "old text", "transcript_raw": "old text", "confidence": -1.0,
+                               "check_status": UNSURE, "check_notes": "Whisper unsure", "address_fix": None}}
+            db.update_call(call_id, status="done", transcript="night text", second_look=json.dumps(note))
+            db.set_map_status(call_id, status)
+            ids[status] = call_id
+            assert client.post(f"/api/calls/{call_id}/second-look/undo").status_code == 200
+            assert db.get_call(call_id)["transcript"] == "old text"
+        assert fake.submitted == [ids["none"]] and db.get_call(ids["none"])["map_status"] is None
+        assert db.get_call(ids["placed"])["map_status"] == "placed"
 
 
 def test_undo_after_a_hand_fix_is_refused(tmp_path):

@@ -4,6 +4,7 @@ import collections
 import itertools
 import logging
 import queue
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -140,7 +141,8 @@ class TranscriptionWorker:
         """Whether a call is on an airport or helicopter talkgroup ([air_transcripts])."""
         return airtalk.is_air(self.config.air_transcripts.talkgroups, call)
 
-    def prompt_terms(self, *context: str | None, call: dict | None = None) -> list[str]:
+    def prompt_terms(self, *context: str | None, call: dict | None = None, later: bool = False) -> list[str]:
+        """later: the call is an old one looked at again (the second look); see _learned."""
         if self.is_air(call):
             # Air calls hear none of the county hints, which Whisper wrote into pilot talk.
             return prompt_terms(airtalk.PROMPT_TERMS, self.air_vocabulary)
@@ -148,7 +150,7 @@ class TranscriptionWorker:
         # page, then streets and units learned from the call log, then the unit talking and the units heard
         # lately on the talkgroup, then the user's own vocabulary, which Whisper weighs most as it comes last.
         # Each kind keeps its own share of the room (hints.SHARES), so a long list can't push the others out.
-        learned = self.hints.terms(call.get("talkgroup"), call.get("call_time")) if self.hints and call else []
+        learned = self._learned(call, later) if self.hints and call else []
         talkers = self.hints.talkers(call, self.codebook) if self.hints and call else []
         held = hints.share_out(self.placebook.prompt_terms(*context), self.codebook.prompt_terms(),
                                self.corrections.prompt_terms(), learned, self.vocabulary, limit=PROMPT_LIMIT,
@@ -156,6 +158,26 @@ class TranscriptionWorker:
         if call and call.get("id") is not None:
             held.log(call["id"])
         return held.terms
+
+    def _learned(self, call: dict, later: bool) -> list[str]:
+        """The learned hints (hints.py) for a call. A live call asks for its own time. An old call looked at
+        again (later) takes the most heard places and units as counted for now, which LearnedHints keeps
+        between calls: asked about the old call's time, it would count the call log again (seconds each
+        time), and once more for the next live call. The incidents of the hour come from the old call's time,
+        as it had them live."""
+        if not later:
+            return self.hints.terms(call.get("talkgroup"), call.get("call_time"))
+        learned = self.hints
+        if not learned.config.enabled or learned.config.prompt_chars <= 0:
+            return []
+        # terms() gives them least important first; most important first here, as fit() takes them.
+        heard = list(reversed(learned.terms(call.get("talkgroup"), None, live=False)))
+        try:
+            active = learned.active(call["call_time"]) if call.get("call_time") else []
+        except sqlite3.Error as e:
+            log.warning("Could not read learned hints from the call log: %s", e)
+            active = []
+        return list(reversed(hints.fit(active + heard, learned.config.prompt_chars)))
 
     def prompt(self, *context: str | None, call: dict | None = None) -> str:
         return ", ".join(self.prompt_terms(*context, call=call))

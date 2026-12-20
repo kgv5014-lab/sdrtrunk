@@ -404,8 +404,9 @@ class SecondLook:
         samples, tone_s = self.worker.clean_audio(call, samples)
         speech_s = max(duration - tone_s, 0.0)
         context = (call["talkgroup_label"], call["talkgroup_group"])
-        # No id: the hints line in the log is for live calls.
-        terms = prompt_terms(self.worker.prompt_terms(*context, call={**call, "id": None}),
+        # No id: the hints line in the log is for live calls. later: the learned hints as counted for now, so
+        # the call log is not counted again for this old call's time (worker._learned).
+        terms = prompt_terms(self.worker.prompt_terms(*context, call={**call, "id": None}, later=True),
                              hindsight_terms(call, around, self.settings.hint_chars))
         prompts = [("hints from the calls around", ", ".join(terms))]
         if previous and previous[-1].get("transcript"):

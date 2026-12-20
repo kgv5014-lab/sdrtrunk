@@ -4,8 +4,9 @@ from fastapi.testclient import TestClient
 
 from sdrtrunk_transcriber.backends import Backend, Transcript
 from sdrtrunk_transcriber.config import Config
+from sdrtrunk_transcriber.backends import Segment
 from sdrtrunk_transcriber.corrections import CorrectionBook, learn_pairs
-from sdrtrunk_transcriber.junk import remove_junk
+from sdrtrunk_transcriber.junk import drop_trailing_stock, remove_junk
 from sdrtrunk_transcriber.server import create_app
 from sdrtrunk_transcriber.worker import load_vocabulary
 
@@ -33,20 +34,75 @@ def test_learned_corrections_apply_to_later_calls(tmp_path):
     path = tmp_path / "corrections.csv"
     book = CorrectionBook(path)
     learned = book.learn("Units respond to never mind street", "Units respond to Nevin Street")
-    assert [(r["heard"], r["correct"], r["count"]) for r in learned] == [("never mind", "Nevin", "1")]
+    assert [(r["heard"], r["correct"], r["count"], r["source"]) for r in learned] == [
+        ("never mind", "Nevin", "1", "seen once")]
     assert path.exists()
+    # Made once, it waits: not applied, not a hint.
+    assert CorrectionBook(path).normalize("Medic 20, Never Mind Street") == "Medic 20, Never Mind Street"
+    assert CorrectionBook(path).prompt_terms() == []
 
+    learned = book.learn("Engine on never mind street", "Engine on Nevin Street")
+    assert [(r["count"], r["source"]) for r in learned] == [("2", "learned")]
     fresh = CorrectionBook(path)
+    assert fresh.items()[0].count == 2
     assert fresh.normalize("Medic 20, Never Mind Street and Ninth") == "Medic 20, Nevin Street and Ninth"
     # Whole words only
     assert fresh.normalize("whenever mindful") == "whenever mindful"
     assert fresh.prompt_terms() == ["Nevin"]
 
-    book.learn("Engine on never mind street", "Engine on Nevin Street")
-    assert CorrectionBook(path).items()[0].count == 2
-
     assert book.forget("never mind", "Nevin")
     assert CorrectionBook(path).normalize("never mind") == "never mind"
+
+
+def test_one_off_fix_does_not_spread_to_other_calls(tmp_path):
+    """E2 A7: a word fixed once in one call (here "bravo" really was "Brady" in that call only) used to
+    change "bravo" in every later call on every talkgroup."""
+    path = tmp_path / "corrections.csv"
+    book = CorrectionBook(path)
+    book.learn("Officer bravo on scene", "Officer Brady on scene")
+    for label in ("Easton PD", "Fire Dispatch"):
+        assert book.normalize("Unit bravo 12 responding", label) == "Unit bravo 12 responding"
+    assert book.prompt_terms() == []
+    # Undo removes the waiting row as well.
+    assert book.forget("bravo", "Brady")
+    assert book.items() == []
+
+
+def test_same_fix_twice_in_one_edit_counts_once(tmp_path):
+    """Review finding F2: one edit that fixes the same words twice in a call is still one time, so it
+    waits like any other first fix (and the page shows it once)."""
+    path = tmp_path / "corrections.csv"
+    book = CorrectionBook(path)
+    learned = book.learn("never mind said never mind", "Nevin said Nevin")
+    assert [(r["heard"], r["correct"], r["count"], r["source"]) for r in learned] == [
+        ("never mind", "Nevin", "1", "seen once")]
+    assert CorrectionBook(path).normalize("never mind") == "never mind"
+    # Differences in capitals are the same fix too.
+    learned = book.learn("Never Mind and never mind", "Nevin and nevin")
+    assert [(r["count"], r["source"]) for r in learned] == [("2", "learned")]
+    assert CorrectionBook(path).normalize("never mind") == "Nevin"
+
+
+def test_rows_from_before_the_rule_keep_working(tmp_path):
+    """Rows the page learned before (source "learned", count 1) and hand-made rows apply as before; a
+    "seen once" row applies once its count is 2 or more, also when set by hand."""
+    path = tmp_path / "corrections.csv"
+    path.write_text("heard,correct,talkgroup,hint,count,source\r\n"
+                    "never mind,Nevin,,yes,1,learned\r\n"
+                    "palmer town ship,Palmer Township,,yes,,\r\n"
+                    "free mans burg,Freemansburg,,yes,1,seen once\r\n"
+                    "for kes,Forks,,yes,2,seen once\r\n", encoding="utf-8")
+    book = CorrectionBook(path)
+    text = "never mind and palmer town ship and free mans burg and for kes"
+    assert book.normalize(text) == "Nevin and Palmer Township and free mans burg and Forks"
+    assert sorted(book.prompt_terms()) == ["Forks", "Nevin", "Palmer Township"]
+    # A second fix of a learned row only counts it again.
+    book.learn("go to never mind", "go to Nevin")
+    row = next(c for c in CorrectionBook(path).items() if c.heard == "never mind")
+    assert (row.count, row.source) == (2, "learned")
+    # And the waiting one is used after its second fix.
+    book.learn("in free mans burg", "in Freemansburg")
+    assert CorrectionBook(path).normalize("free mans burg") == "Freemansburg"
 
 
 def test_hand_made_rows_and_talkgroup_scope(tmp_path):
@@ -79,7 +135,51 @@ def test_low_confidence_stock_phrase_is_dropped():
     assert remove_junk("10-4, thank you.", -0.9, [])[0] == "10-4, thank you."
 
 
-def test_loops_are_collapsed():
+def test_made_up_thank_you_after_real_speech_is_dropped():
+    """E2 A16: Whisper tacks "Thank you." on the squelch tail of a real call, as its own last segment,
+    and marks it unlikely."""
+    speech = Segment(" Engine 2311 responding to Main Street.", -0.35, 0.02)
+    for tail in (Segment(" Thank you.", -1.05, 0.1),      # low confidence
+                 Segment(" Thank you.", -0.4, 0.85),      # likely no speech
+                 Segment(" Bye-bye.", -0.9, None),
+                 Segment(" you", -1.4, 0.3)):
+        kept, dropped = drop_trailing_stock([speech, tail], -0.7, 0.6)
+        assert (kept, dropped) == ([speech], True), tail
+
+
+def test_real_thank_you_and_other_calls_are_unchanged():
+    speech = Segment(" Engine 2311 responding to Main Street.", -0.35, 0.02)
+    sure = Segment(" Thank you.", -0.3, 0.05)
+    unchanged = [
+        [speech, sure],                                          # a dispatcher really said it
+        [speech, Segment(" Thank you.", None, None)],            # nothing to go on (whisper.cpp)
+        [Segment(" Thank you.", -1.2, 0.2)],                     # the whole call: remove_junk decides
+        [Segment(" Thank you.", -1.2, 0.2), Segment(" Bye.", -1.1, 0.3)],
+        [Segment(" Thank you.", -1.2, 0.2), speech],             # not the last segment
+        [speech, Segment(" 10-4, thank you.", -1.2, 0.2)],       # more than the stock phrase
+        [speech, Segment(" Never.", -1.2, 0.2)],                 # may be a misheard Nevin
+        [speech],
+        [],
+    ]
+    for segments in unchanged:
+        kept, dropped = drop_trailing_stock(segments, -0.7, 0.6)
+        assert kept == segments and dropped is False, segments
+    # Only the last one goes; an earlier unsure "thanks" stays.
+    early = Segment(" Thanks.", -1.3, 0.1)
+    assert drop_trailing_stock([speech, early, Segment(" Thank you.", -1.0, 0.1)], -0.7, 0.6) == (
+        [speech, early], True)
+
+
+def test_junk_docstring_matches_what_runs():
+    """Review finding F4: the module docstring counts its patterns right and says the trailing rule is
+    not called yet, so nobody reads it as current behaviour."""
+    import re
+
+    from sdrtrunk_transcriber import junk
+    doc = junk.__doc__
+    count = {"three": 3, "four": 4, "five": 5, "six": 6}[re.search(r"(\w+) patterns", doc).group(1).lower()]
+    assert count == sum(1 for line in doc.splitlines() if line.startswith("- "))
+    assert "not used yet" in " ".join(doc.split()).lower()
     loop = "10-27, 10-4, 10-6, " + ", ".join(["10-4"] * 22) + ","
     assert remove_junk(loop, -0.5, []) == ("10-27, 10-4, 10-6, 10-4.", ["loop"])
     assert remove_junk("11-8, 10-4, Main Street, 11-8, 10-4, Main Street, 11-8, 10-4, Main Street,", -0.5, [])[0] \
@@ -134,6 +234,16 @@ def test_edit_saves_learns_and_fixes_later_calls(tmp_path):
         assert saved["transcript"] == "Engine 2311 to Nevin Street"
         assert saved["corrected_at"]
         assert client.get("/api/calls?q=Nevin").json()[0]["id"] == call["id"]
+
+        # Fixed once, the next call with the same mistake is left as Whisper wrote it ...
+        post(client, sdrtrunk_body(CALL, make_mp3(3.0)))
+        assert client.app.state.worker.wait_idle()
+        second = client.get("/api/calls").json()[0]
+        assert second["transcript"] == "Engine 2311 to never mind street"
+        assert not backend.prompts[-1].endswith("Nevin")
+        # ... and fixed again, it is learned
+        reply = client.post(f"/api/calls/{second['id']}/transcript", json={"text": "Engine 2311 to Nevin Street"})
+        assert [(r["count"], r["source"]) for r in reply.json()["learned"]] == [("2", "learned")]
 
         # The next call with the same mistake comes out fixed, and Whisper is given the spelling
         post(client, sdrtrunk_body(CALL, make_mp3(3.0)))

@@ -24,12 +24,14 @@ def test_compare_scores_against_hand_fixes(tmp_path):
         for _ in range(3):
             post(client, sdrtrunk_body(CALL, make_mp3(3.0)))
         assert client.app.state.worker.wait_idle()
-        first = client.get("/api/calls").json()[-1]
-        client.post(f"/api/calls/{first['id']}/transcript", json={"text": "Engine 2311 to Nevin Street"})
+        # The same fix on two calls: a fix is used from the second time it is made.
+        fixed = client.get("/api/calls").json()[-2:]
+        for call in fixed:
+            client.post(f"/api/calls/{call['id']}/transcript", json={"text": "Engine 2311 to Nevin Street"})
 
     rows, summary = compare(config, backend, 10)
-    assert summary["calls"] == 3 and summary["fixed"] == 1
-    assert rows[0]["fixed"] and rows[0]["call"]["id"] == first["id"]
+    assert summary["calls"] == 3 and summary["fixed"] == 2
+    assert rows[0]["fixed"] and rows[0]["call"]["id"] in {call["id"] for call in fixed}
     assert rows[0]["before"] == "Engine 2311 to never mind street, thank you, thank you, thank you, thank you"
     assert rows[0]["after"] == "Engine 2311 to Nevin street, thank you."
     assert summary["after_wer"] < summary["before_wer"]

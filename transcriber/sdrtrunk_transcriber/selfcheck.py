@@ -5,13 +5,18 @@ a street that isn't in places.csv, a fire or EMS unit whose station isn't in cod
 in a loop, or far too many or too few words for the call's length. When a call passes those but Whisper
 was only middling sure, the Ollama model used for summaries is asked for a second opinion. It only says
 yes or no; it never rewrites the text.
+
+The careful retry only replaces the first try when it is really better: a retry that leaves out a street or
+unit the first try had right never wins, and neither does one that just leaves out a misheard one.
 """
 
 import logging
 import re
 import time
 
+from .codes import UNIT_NUMBER
 from .config import Config
+from .places import GENERIC_WORDS, SUFFIX_WORD, SUFFIXES, _words_before
 from .summaries import OllamaClient
 
 log = logging.getLogger(__name__)
@@ -24,6 +29,11 @@ UNSURE = "unsure"      # still looks wrong after the retry (or no retry was poss
 WORDS = re.compile(r"[A-Za-z0-9']+")
 # Seconds to leave Ollama alone after it could not be reached.
 OLLAMA_RETRY_S = 300
+# The careful retry's temperature steps stop here, like the first try's ([transcription] temperatures):
+# higher ones mostly add made-up words on radio audio, and the retry was going up to 0.8.
+RETRY_MAX_TEMPERATURE = 0.4
+# How the street and unit checks name what they did not find in the lists.
+UNKNOWN_NAME = re.compile(r'^unknown (?:street|unit) "(.*)"$')
 
 OLLAMA_SYSTEM = (
     "You check speech recognition of public safety radio (fire, EMS, police) in Northampton and Lehigh "
@@ -66,6 +76,12 @@ class SelfCheck:
             s = config.summaries
             self.ollama = OllamaClient(s.url, s.model, self.sc.ollama_timeout_s, s.keep_alive, session, s.num_ctx)
         self._ollama_down_until = 0.0
+        temperatures = capped_temperatures(self.sc.retry_temperatures)
+        if temperatures != list(self.sc.retry_temperatures or []):
+            log.info("Self-check: careful retry temperatures %s (steps above %.1f left out)",
+                     temperatures, RETRY_MAX_TEMPERATURE)
+            # The backend reads the same setting for the careful retry.
+            self.sc.retry_temperatures = temperatures
 
     def problems(self, transcript: str | None, confidence: float | None, speech_s: float,
                  *context: str | None, county: bool = True) -> list[str]:
@@ -116,15 +132,78 @@ class SelfCheck:
         return None
 
 
+def capped_temperatures(temperatures) -> list[float]:
+    """The careful retry's temperature steps without those above RETRY_MAX_TEMPERATURE (at least 0.0)."""
+    return [t for t in (temperatures or []) if t <= RETRY_MAX_TEMPERATURE] or [0.0]
+
+
+def _street_key(words, suffix: str) -> tuple:
+    return tuple(w.lower().rstrip(".") for w in words), SUFFIXES[suffix.lower().rstrip(".")]
+
+
+def names(text: str | None) -> set[tuple]:
+    """The street names and fire/EMS unit numbers in a transcript, found the way the street and unit
+    checks find them (places.unknown_streets, codes.unknown_units), whether the lists know them or not.
+    A street is (its words before the street word, the street word spelled out): "Walnut St." gives
+    (("walnut",), "street"). A unit is (its words, None): (("engine", "2011"), None)."""
+    text = text or ""
+    found = set()
+    for match in SUFFIX_WORD.finditer(text):
+        if not match.group(1)[0].isupper():
+            continue
+        words = _words_before(text, match.start(), 0)
+        while words and not words[0][1][0].isupper():
+            words = words[1:]
+        if not words or words[-1][1].lower() in GENERIC_WORDS:
+            continue
+        found.add(_street_key([w for _, w in words], match.group(1)))
+    found.update((tuple(m.group(0).lower().split()), None) for m in UNIT_NUMBER.finditer(text))
+    return found
+
+
+def same_name(a: tuple, b: tuple) -> bool:
+    """Whether two names from names() are the same street or unit. A street matches when one name's words
+    end the other's: "Copy, Walnut Street" and "Copy Walnut Street" both name Walnut Street (the street
+    check looks names up the same way). "North Walnut" and "South Walnut" don't match."""
+    (words_a, suffix_a), (words_b, suffix_b) = a, b
+    if suffix_a != suffix_b:
+        return False
+    if suffix_a is None:
+        return words_a == words_b
+    short, long = sorted((words_a, words_b), key=len)
+    return long[len(long) - len(short):] == short
+
+
+def _unknown(problems: list[str]) -> set[tuple]:
+    """The names the street and unit checks did not find in the lists."""
+    found = set()
+    for m in map(UNKNOWN_NAME.match, problems):
+        if m:
+            found |= names(m.group(1))
+    return found
+
+
 def better(first: tuple[str, float | None, list[str]], retry: tuple[str, float | None, list[str]]) -> bool:
     """Whether the retry's (transcript, confidence, problems) beats the first try's: fewer problems, or
-    as few and Whisper surer. A blank retry never wins over words."""
+    as few and Whisper surer. A blank retry never wins over words.
+
+    "Unknown street/unit" problems go away when the retry leaves the name out, so names count as content.
+    A retry that loses a street or unit of the first try that the lists know never wins. Nor does one
+    that loses a misheard name without hearing something in its place: a misheard name is fixed only by
+    being heard as another name, not by being left out."""
     text1, conf1, problems1 = first
     text2, conf2, problems2 = retry
     if not (text2 or "").strip():
         return False
     if not (text1 or "").strip():
         return True
-    if len(problems2) != len(problems1):
-        return len(problems2) < len(problems1)
+    names1, names2 = names(text1), names(text2)
+    lost = {a for a in names1 if not any(same_name(a, b) for b in names2)}
+    heard_instead = {b for b in names2 if not any(same_name(a, b) for a in names1)}
+    if lost - _unknown(problems1) or len(lost) > len(heard_instead):
+        return False
+    # The same street misheard twice is one problem.
+    score1, score2 = len(set(problems1)), len(set(problems2))
+    if score2 != score1:
+        return score2 < score1
     return (conf2 if conf2 is not None else -9) > (conf1 if conf1 is not None else -9) + 0.05

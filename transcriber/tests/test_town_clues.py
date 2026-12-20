@@ -223,3 +223,71 @@ def test_town_named(gaz):
     assert gaz.town_named("Bethlehem Township Volunteer Fire") == "bethlehem twp"
     assert gaz.town_named("Bethlehem / Easton Rescue") is None
     assert gaz.town_named("Suburban EMS") is None
+
+
+# ---- Review fixes: what the calls before on the talkgroup may and may not say.
+
+def test_an_earlier_dispatch_does_not_cancel_the_calls_own_unit(worker):
+    t = 1_800_000_000
+    worker.process(log_call(worker.db, "Medic 1081 respond to 12 Short Lane in Wilson for a fall", t))
+    call_id = log_call(worker.db, "Engine 5011 respond to 120 Main Street for a fall", t + 40)
+    worker.process(call_id)
+    [place] = places(worker.db, call_id)
+    assert place["label"] == "120 Main Street, Nazareth"
+    assert split_heard(place["heard"])[1] == "town from Engine 5011"
+
+
+def test_own_unit_is_used_alone_when_it_settles_the_town(worker):
+    t = 1_800_000_000
+    log_call(worker.db, "Medic 1081 en route", t)                   # names no place, a Bethlehem unit
+    call = worker.db.get_call(log_call(worker.db, "Engine 5011 respond to 120 Main Street", t + 30))
+    found = worker.gazetteer.find(call["transcript"])
+    assert worker.clues_for(call, found) == {"nazareth": "Engine 5011"}
+
+
+def test_an_earlier_dispatch_to_another_place_gives_no_clue(worker):
+    t = 1_800_000_000
+    worker.process(log_call(worker.db, "Medic 1081 respond to 12 Short Lane in Wilson for a fall", t))
+    call_id = log_call(worker.db, "Respond to 120 Main Street for a fall", t + 20)
+    worker.process(call_id)
+    [place] = places(worker.db, call_id)
+    assert place["label"] == "120 Main Street" and place["lat"] is None
+    assert split_heard(place["heard"])[1] == "Main Street is in Bethlehem, Nazareth; town not known"
+
+
+def test_an_earlier_dispatch_to_the_same_street_still_counts(worker):
+    t = 1_800_000_000
+    worker.process(log_call(worker.db, "Station 10, Engine 1011, respond to 120 Main Street", t))
+    call_id = log_call(worker.db, "Again, 120 Main Street for a fall", t + 20)
+    worker.process(call_id)
+    [place] = places(worker.db, call_id)
+    assert place["label"] == "120 Main Street, Bethlehem"
+
+
+def test_an_earlier_call_on_an_incident_elsewhere_is_skipped(worker):
+    t = 1_800_000_000
+    worker.process(log_call(worker.db, "Medic 1081 respond to 12 Short Lane in Wilson for a fall", t,
+                            talkgroup="EMS Dispatch", group="EMS"))
+    on_scene = log_call(worker.db, "Medic 1081 on scene", t + 300)
+    worker.process(on_scene)
+    assert worker.db.incident_of_call(on_scene) is not None         # joined the Wilson call
+    call = worker.db.get_call(log_call(worker.db, "Respond to 120 Main Street for a fall", t + 320))
+    found = worker.gazetteer.find(call["transcript"])
+    assert worker.clues_for(call, found) == {}
+
+
+def test_earlier_police_calls_keep_their_talkgroup_group(tmp_path, gaz):
+    codes = tmp_path / "police.csv"
+    codes.write_text("type,code,meaning,applies_to,prompt,source\n"
+                     "police-esn,50,Bethlehem Police,police,,\n"
+                     "station,50,Nazareth Fire/EMS,fire-ems,,\n", encoding="utf-8")
+    w = MapWorker(Config(), Database(tmp_path / "calls.db"), gaz, None)
+    w.codebook = CodeBook(codes)
+    t = 1_800_000_000
+    log_call(w.db, "Car 5012 en route", t, talkgroup="East Side Dispatch", group="Police")
+    call_id = log_call(w.db, "Respond to 120 Main Street for a disturbance", t + 20,
+                       talkgroup="East Side Dispatch", group="Police")
+    w.process(call_id)
+    [place] = places(w.db, call_id)
+    assert place["label"] == "120 Main Street, Bethlehem"
+    assert split_heard(place["heard"])[1] == "town from Car 5012"

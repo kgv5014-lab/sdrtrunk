@@ -315,7 +315,9 @@ What happens to each transcribed call:
    * a **tone-out** just before a fire or EMS call ("Fire 10" is station 10's town); never for a police
      call;
    * the same clues in the **calls just before** on the same talkgroup (the rest of the dispatch), or a
-     **mile marker** named there close to one of the towns;
+     **mile marker** named there close to one of the towns. These are used only when the call's own units
+     and tone-out don't pick a town. Looking back stops at an earlier call that names another place (that
+     was a dispatch before this one), and skips a call already on an incident elsewhere;
    * last, an **incident on the map** in the last 45 minutes on that street in one of the towns.
 
    A clue only counts for a town the street is in, and two clues for two of its towns settle nothing.

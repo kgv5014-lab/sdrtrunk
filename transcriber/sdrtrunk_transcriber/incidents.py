@@ -434,6 +434,11 @@ def channel_of(calls: list[dict], followed=lambda channel: True) -> tuple[str | 
     return on[0] if on else (None, None)
 
 
+def talkgroup_context(call: dict) -> str:
+    """The talkgroup's name and group, for Gazetteer.find's context ("Bethlehem PD Police")."""
+    return " ".join(filter(None, (call.get("talkgroup_label"), call.get("talkgroup_group"))))
+
+
 def street_words(label: str | None) -> list[str]:
     """The street names of an incident's place, as words(): "N 3rd St & Main St, Easton" ->
     ["n 3rd st", "main st"]. Only names of two words or more, so "Main" alone never matches."""
@@ -940,7 +945,7 @@ class MapWorker:
         if not edit and any(made_up(call["transcript"], terms) for terms in self.echo_lists):
             self.db.set_map_status(call_id, "noise")
             return
-        context = " ".join(filter(None, (call["talkgroup_label"], call["talkgroup_group"])))
+        context = talkgroup_context(call)
         # Clues are gathered only for a street name in several towns that nothing in the call settled.
         found = self.gazetteer.find(call["transcript"], context, lambda f: self.clues_for(call, f))
         point, precision = self.place(found, call["call_time"]) if found else (None, None)
@@ -1027,16 +1032,29 @@ class MapWorker:
 
     def clues_for(self, call: dict, found: Found) -> dict[str, str]:
         """Town clues for a call whose street is in several towns (found.candidates): its own (town_clues),
-        then those of the calls just before it on its talkgroup (the rest of the dispatch, and a mile marker
-        named there), and only when none of those is for one of the street's towns, a recent incident on the
-        map on that street in one of them."""
+        and only when none of those is for one of the street's towns, those of the calls just before it on
+        its talkgroup (the rest of the dispatch, and a mile marker named there), and only when none of those
+        is either, a recent incident on the map on that street in one of them.
+
+        The rest of the dispatch ends at the nearest earlier call that names another place (a dispatch before
+        this one, whose units went there); an earlier call already on an incident elsewhere is skipped."""
         keys = {town_key(t) for t in found.candidates}
         clues = self.town_clues(call)
+        if keys & clues.keys():
+            return clues        # the call's own units: what was said before can't cancel them
+        streets = set(street_words(found.label))
         t = call["call_time"]
         earlier = [c for c in self.db.transcripts_between(t - CLUE_LOOKBACK_S, t + 1)
                    if c["id"] != call["id"] and c["talkgroup"] == call.get("talkgroup")
                    and (c["call_time"], c["id"]) < (t, call["id"])]
-        for other in reversed(earlier):     # nearest first
+        for brief in reversed(earlier):     # nearest first
+            # The whole row: its talkgroup group (a police talkgroup named only by its group), talker alias.
+            other = self.db.get_call(brief["id"]) or {**brief, "talkgroup_group": call.get("talkgroup_group")}
+            named = self.gazetteer.find(other["transcript"], talkgroup_context(other))
+            if named and named.kind != "milepost" and not streets & set(street_words(named.label)):
+                break       # an earlier dispatch to another place
+            if self._on_incident_elsewhere(other["id"], streets):
+                continue
             for key, evidence in self.town_clues(other, tones=False).items():
                 clues.setdefault(key, evidence)
             milepost = self.gazetteer.milepost_in(other["transcript"])
@@ -1046,7 +1064,6 @@ class MapWorker:
                     clues.setdefault(town_key(town), f"mile marker {milepost.label}")
         if keys & clues.keys():
             return clues
-        streets = set(street_words(found.label))
         if streets:
             window = self.config.map.incident_window_minutes * 60
             for incident in self.db.nearby_incidents(t - window, t + 60):
@@ -1075,6 +1092,15 @@ class MapWorker:
         if guess:
             return f"guessed {guess}; {name} is also in {_towns_text([t for t in found.candidates if t != guess])}"
         return f"{name} is in {_towns_text(found.candidates)}; town not known"
+
+    def _on_incident_elsewhere(self, call_id: int, streets: set[str]) -> bool:
+        """The call is on an incident on the map that is on none of these streets ("Engine 5011 on scene"
+        joined to an earlier fire): its units are there, not here."""
+        incident_id = self.db.incident_of_call(call_id)
+        if incident_id is None:
+            return False
+        incident = self.db.get_incident(incident_id)
+        return bool(incident) and not streets & set(street_words(incident.get("label")))
 
     def _home_town(self, call_sign: str, police: bool) -> str | None:
         codebook = self.codebook

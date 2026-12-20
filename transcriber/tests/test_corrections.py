@@ -286,12 +286,19 @@ def test_units_heard_lately_read_in_hint_order_are_no_echo():
 
 def test_a_call_of_nothing_but_the_talkers_signs_is_an_echo_when_whisper_was_unsure():
     """T29 review F2: on noise Whisper may write out the talkers' part of its prompt and nothing else.
-    That call is dropped when Whisper wasn't confident (the stock-phrase rule's bar); with any other word
-    in it, or with Whisper confident, the units are kept."""
+    That call is dropped when Whisper's confidence is known and under the stock-phrase rule's bar; with any
+    other word in it, with Whisper confident, or with no confidence at all, the units are kept."""
     prompt = ["Route 22", "10-4", "1746", "1750", "1783", "Engine 2311"]
     talkers = ["1746", "1750", "1783"]
     assert remove_junk("1746, 1750, 1783.", -0.9, prompt, not_echo=talkers) == ("", ["hint echo"])
-    assert remove_junk("1746, 1750, 1783.", None, prompt, not_echo=talkers) == ("", ["hint echo"])
+    # T29 recheck N2: only when Whisper is known to be unsure. No confidence (whisper.cpp may give none):
+    # kept, though a stock phrase with no confidence is still dropped.
+    assert remove_junk("1746, 1750, 1783.", None, prompt, not_echo=talkers) == ("1746, 1750, 1783.", [])
+    assert remove_junk("Thank you.", None, prompt, not_echo=talkers) == ("", ["stock phrase"])
+    # The bar is the stock-phrase setting: just under it dropped, at it kept, and a lower setting wins.
+    assert remove_junk("1746, 1750, 1783.", -0.71, prompt, not_echo=talkers) == ("", ["hint echo"])
+    assert remove_junk("1746, 1750, 1783.", -0.7, prompt, not_echo=talkers) == ("1746, 1750, 1783.", [])
+    assert remove_junk("1746, 1750, 1783.", -0.9, prompt, -1.0, not_echo=talkers) == ("1746, 1750, 1783.", [])
     # A talker run that reaches into the other kinds counts too: 1783 then Engine 2311 is the next term.
     assert remove_junk("1750, 1783, Engine 2311.", -0.9, prompt, not_echo=talkers) == ("", ["hint echo"])
     # Confident: a dispatcher reading out the units, kept.

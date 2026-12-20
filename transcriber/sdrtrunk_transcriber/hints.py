@@ -159,11 +159,12 @@ LOG_NAMES = {"places": "places", "codes": "codes", "corrections": "fixes", "lear
 
 
 class Terms(list):
-    """A hint list's terms in prompt order (a plain list of strings) that also knows which of them came only
-    from the talkers list (talkers: lower case). The junk filter's hint-echo rule leaves those alone: a
+    """A hint list's terms in prompt order (a plain list of strings) that also knows which of them came from
+    the talkers list (talkers: lower case). The junk filter's hint-echo rule leaves those alone: a
     dispatcher reading out the units heard lately says them in the order they talked, the list's order.
-    A talker that another list offered too (a vocabulary or learned unit) is not among them: it was in the
-    prompt anyway, so an echo of it is checked as before (talkers_only)."""
+    A talker that another list offered too (a vocabulary or learned unit) is among them all the same: on
+    fire and EMS talkgroups the units on the air are often learned units as well, and cutting a real list
+    of units is worse than leaving an occasional echoed hint in the text (T29 recheck N1)."""
 
     def __init__(self, terms=(), talkers=()):
         super().__init__(terms)
@@ -193,12 +194,6 @@ class HintList:
         log.debug("Call %s hints: %s", call_id, ", ".join(self.terms))
 
 
-def talkers_only(offered: dict[str, set]) -> set:
-    """The talker terms (lower case) that no other kind offered."""
-    others = set().union(*(offered[kind] for kind in KINDS if kind != "talkers"))
-    return offered["talkers"] - others
-
-
 def shares(talkers: bool) -> dict[str, int]:
     """Each kind's share (SHARES). Without talker hints their share goes back where it was taken from."""
     if talkers:
@@ -225,7 +220,7 @@ def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
     offered = {kind: {t.lower() for t in lists[kind]} for kind in KINDS}
     every = once_each([t for kind in KINDS for t in lists[kind]])
     if len(", ".join(every)) <= limit:
-        return HintList(Terms(every, talkers_only(offered)), {kind: len(offered[kind]) for kind in KINDS},
+        return HintList(Terms(every, offered["talkers"]), {kind: len(offered[kind]) for kind in KINDS},
                         {kind: len(offered[kind]) for kind in KINDS})
     picked = {kind: [] for kind in KINDS}  # Per kind, the terms kept, from the end of its list backwards.
     looked = dict.fromkeys(KINDS, 0)  # Per kind, how many terms from the end of its list were looked at.
@@ -258,7 +253,7 @@ def share_out(places=(), codes=(), corrections=(), learned=(), vocabulary=(),
         used += take(kind, min(share[kind] * limit // total, room - used))
     for kind in reversed(KINDS):
         used += take(kind, room - used)
-    terms = Terms([t for kind in KINDS for t in reversed(picked[kind])], talkers_only(offered) & in_list)
+    terms = Terms([t for kind in KINDS for t in reversed(picked[kind])], offered["talkers"] & in_list)
     return HintList(terms, {kind: len(offered[kind] & in_list) for kind in KINDS},
                     {kind: len(offered[kind]) for kind in KINDS})
 

@@ -494,13 +494,12 @@ def test_a_sign_heard_once_is_not_hinted_and_alias_zero_is_no_sign(tmp_path):
 
 
 def test_the_hint_list_knows_its_talkers():
-    """T29: share_out says which kept terms came only from the talkers list, cut or not, so the junk filter
-    can leave them alone. A term another list offered too is no talker's here (T29 review F1): it was in
-    the prompt anyway, so an echo of it is still checked."""
+    """T29: share_out says which kept terms came from the talkers list, cut or not, so the junk filter can
+    leave them alone. A term another list offered too is a talker's all the same (T29 recheck N1)."""
     held = share_out(places=["Northampton Street"], codes=["10-4"], learned=["Medic 27"],
                      talkers=["1746", "Medic 27", "1783"])
     assert held.terms == ["Northampton Street", "10-4", "1746", "Medic 27", "1783"]
-    assert held.terms.talkers == {"1746", "1783"}
+    assert held.terms.talkers == {"1746", "medic 27", "1783"}
     held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
                      vocabulary=vocabulary(120), talkers=[f"Engine {200 + i}" for i in range(30)] + ["1783"])
     assert held.terms.talkers == {t.lower() for t in held.terms if t.startswith("Engine 2") or t == "1783"}
@@ -508,18 +507,38 @@ def test_the_hint_list_knows_its_talkers():
     assert share_out(places=["Northampton Street"]).terms.talkers == frozenset()
 
 
-def test_a_talker_that_is_also_vocabulary_is_still_checked_for_echo():
-    """T29 review F1: Medic 7 talked lately and is in the vocabulary too. Three vocabulary units read back
-    in hint order are an echo, as they were before talker hints, though one of them is a talker."""
+def test_a_talker_that_is_also_vocabulary_is_no_echo_either():
+    """T29 recheck N1 (undoing review F1): Medic 7 talked lately and is in the vocabulary too. It is a
+    talker's sign all the same, so it breaks the run: Medic 5 and Medic 9 alone are no echo, and the call is
+    kept. Before talker hints (a plain list) the three were cut. Losing a real list of units is worse than
+    leaving an occasional echoed hint in the text."""
     held = share_out(vocabulary=["Medic 5", "Medic 7", "Medic 9"], talkers=["Medic 7"])
-    assert held.terms.talkers == frozenset()
+    assert held.terms.talkers == {"medic 7"}
     text = "Medic 5, Medic 7, Medic 9."
-    assert remove_junk(text, -0.3, held.terms, not_echo=held.terms.talkers) == \
-        remove_junk(text, -0.3, ["Medic 5", "Medic 7", "Medic 9"]) == ("", ["hint echo"])
-    # Cut to fit: the same, a talker another kind offered is never a talker here.
+    assert remove_junk(text, -0.3, held.terms, not_echo=held.terms.talkers) == (text, [])
+    assert remove_junk(text, -0.3, ["Medic 5", "Medic 7", "Medic 9"]) == ("", ["hint echo"])
+    # Nothing but those, in hint order, with Whisper known to be unsure: still the whole-call echo (F2).
+    assert remove_junk(text, -0.9, held.terms, not_echo=held.terms.talkers) == ("", ["hint echo"])
+    # Cut to fit: the same, a talker another kind offered too is a talker here.
     held = share_out(places=streets(25), codes=codes(40), corrections=fixes(60), learned=units(12),
                      vocabulary=vocabulary(120) + ["Medic 7"], talkers=["1746", "Medic 7"])
-    assert "medic 7" not in held.terms.talkers and "1746" in held.terms.talkers
+    assert "Medic 7" in held.terms and "1746" in held.terms
+    assert {"medic 7", "1746"} <= held.terms.talkers
+
+
+def test_talkers_that_are_also_learned_units_read_in_order_are_kept():
+    """T29 recheck N1: on a fire/EMS talkgroup the units on the air are often learned units as well.
+    Dispatch reading them out in the order they talked, with Whisper fairly sure, keeps them all."""
+    units_on_air = ["Medic 27", "Engine 12", "Ladder 5"]
+    held = share_out(places=["Elm Road"], codes=["10-4"], learned=units_on_air, talkers=units_on_air)
+    assert held.terms == ["Elm Road", "10-4", "Medic 27", "Engine 12", "Ladder 5"]
+    assert held.terms.talkers == {"medic 27", "engine 12", "ladder 5"}
+    text = "Medic 27, Engine 12, Ladder 5, respond to Elm Road."
+    assert remove_junk(text, -0.2, held.terms, not_echo=held.terms.talkers) == (text, [])
+    # Unsure, but the call says more than the units: kept too.
+    assert remove_junk(text, -0.9, held.terms, not_echo=held.terms.talkers) == (text, [])
+    # Without the talkers (a plain list) the three were cut as an echo.
+    assert remove_junk(text, -0.2, list(held.terms)) == ("respond to Elm Road.", ["hint echo"])
 
 
 def test_the_service_keeps_units_read_out_in_hint_order(tmp_path):

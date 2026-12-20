@@ -26,6 +26,10 @@ picks and orders.
 5. Transcriber housekeeping T6; then SDRTrunk changes chosen from E1 by what T2/T3 show.
 6. Setup follow-ups S1 (Java baseline) before the first Java change; S3 before the first transcriber change.
 7. Side project T7 only on the user's Yes.
+8. 2026-12-19, user's list: wave 1 runs together (no shared files): T19 (lost uploads), T20 (database and pages),
+   T21 (accuracy small fixes), T23 (SDRTrunk diagnostics and log level), T24 (mute feedback), T25 (less memory).
+   Wave 2: T22 (second look and retry versions) once T20 and T21 are merged. Full Java suite in quiet hours
+   before merging any Java task.
 
 ## How work is run on this PC
 

@@ -117,7 +117,23 @@ public class ByteNativeBuffer extends AbstractNativeBuffer
     }
 
     /**
-     * Iterator of interleaved complex samples over the native byte buffer array.
+     * Interleaved conversion array of the calling thread, reused for every fragment that thread converts (task T25).
+     *
+     * Each RTL-SDR USB block is 4 fragments, so a new array per fragment was about 19 MB/s of short-lived float
+     * arrays per tuner at 2.4 MSPS for the polyphase channelizer alone.  The array is only ever written by
+     * InterleavedComplexSamplesIterator.next() on its own thread, so no other thread can change a fragment while it is
+     * read.  A fragment stays valid until the same thread asks any ByteNativeBuffer interleaved iterator for its next
+     * fragment, which is the contract of INativeBuffer.iteratorInterleaved(): consumers copy or convert each fragment
+     * before the next one and never keep its array.  The de-interleaved iterator() still makes new arrays, since
+     * SharedNativeBuffer keeps its fragments for several consumers.
+     */
+    private static final ThreadLocal<float[]> INTERLEAVED_FRAGMENT =
+        ThreadLocal.withInitial(() -> new float[FRAGMENT_SIZE * 2]);
+
+    /**
+     * Iterator of interleaved complex samples over the native byte buffer array.  Each fragment's samples array is
+     * the calling thread's reused conversion array (see INTERLEAVED_FRAGMENT): valid until the thread's next call to
+     * next() on an interleaved iterator of any ByteNativeBuffer.
      */
     private class InterleavedComplexSamplesIterator implements Iterator<InterleavedComplexSamples>
     {
@@ -134,7 +150,8 @@ public class ByteNativeBuffer extends AbstractNativeBuffer
         {
             long timestamp = getFragmentTimestamp(mSamplesPointer);
 
-            float[] converted = new float[FRAGMENT_SIZE * 2];
+            //Fetched on every call, never kept in the iterator, so the array always belongs to the calling thread
+            float[] converted = INTERLEAVED_FRAGMENT.get();
 
             int samplesPointer = mSamplesPointer;
 

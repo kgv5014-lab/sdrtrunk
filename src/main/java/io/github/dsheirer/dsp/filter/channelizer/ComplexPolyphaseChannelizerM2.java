@@ -223,7 +223,10 @@ public class ComplexPolyphaseChannelizerM2 extends AbstractComplexPolyphaseChann
     }
 
     /**
-     * Receives the complex sample buffer and processes the results through the channelizer.
+     * Receives the complex sample buffer and processes the results through the channelizer.  The samples are copied
+     * into the channelizer's own sample buffer before this returns and the array is not kept (only the timestamp is),
+     * so the caller may reuse the array afterwards: the RTL-SDR native buffer hands over the same per-thread array for
+     * every fragment (task T25).
      */
     @Override
     public void receive(InterleavedComplexSamples complexSamples)

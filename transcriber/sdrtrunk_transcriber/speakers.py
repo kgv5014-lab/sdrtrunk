@@ -90,18 +90,22 @@ def has_radio_id(source) -> bool:
     return bool(source) and str(source).strip() not in ("", "0")
 
 
-def learned_signs(conn, sources) -> dict[str, str]:
+def learned_signs(conn, sources, min_times: int = 1) -> dict[str, str]:
     """The call sign learned for each of these radio IDs, as heard ("17-81"): {radio ID: sign}. Only
     reads, on any connection to the call log (hints.py asks before Whisper runs, on its own read-only one).
-    Radio IDs with no sign learned yet are left out, and so is everything before the table exists."""
+    Radio IDs with no sign learned yet are left out, and so is everything before the table exists.
+    min_times leaves out signs heard fewer times (hints.py takes only signs heard twice, so one mishearing
+    fed back to Whisper can't make itself stick)."""
     sources = [s for s in dict.fromkeys(str(s).strip() for s in sources) if has_radio_id(s)]
     if not sources:
         return {}
     try:
-        rows = conn.execute(f"SELECT source, shown FROM radio_units WHERE source IN ({', '.join('?' * len(sources))})",
-                            sources).fetchall()
-    except sqlite3.OperationalError:     # no radio_units table yet
-        return {}
+        rows = conn.execute(f"SELECT source, shown FROM radio_units WHERE source IN ({', '.join('?' * len(sources))}) "
+                            "AND times >= ?", [*sources, min_times]).fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):    # speakers.py hasn't made its table yet
+            return {}
+        raise
     return {row[0]: row[1] for row in rows}
 
 

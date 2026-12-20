@@ -698,7 +698,7 @@ Whisper also gets street and unit names learned from the call log, so nothing ne
   ID of the talker and its alias, which the call log shows in the From column, for example
   `1783 (1117083)`. When the alias is a call sign (`1783`, `17-81`, `Medic 27`), that is the hint. When
   it is a name (`County`, `Dispatch`) or the radio ID itself, the hint is the call sign the program
-  learned that radio says (section "Who is talking" further up), if it learned one. So a call from 1783
+  learned that radio says (section "Who is talking" further up), once it has heard it at least twice. So a call from 1783
   that says "83 to 46" gets 1783 in its hints (and 1746, if 1746 was heard on the talkgroup lately), and
   1746's answer gets both. A call sign that `codes.csv`
   knows as a unit is written as one number (`17-81` becomes `1781`). A call with no radio ID and no

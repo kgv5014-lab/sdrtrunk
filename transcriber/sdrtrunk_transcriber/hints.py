@@ -120,12 +120,17 @@ def once_each(terms: list[str]) -> list[str]:
     return [t for i, t in enumerate(terms) if last[t.lower()] == i]
 
 
+# A sign speakers.py learned for a radio ID is hinted only once heard this often, so one mishearing fed back
+# to Whisper can't make itself stick (T27 review F2).
+LEARNED_SIGN_TIMES = 2
+
+
 def call_sign(alias: str | None, source: str | None = None) -> bool:
     """Whether a talker alias is a call sign, as speakers.py reads them ("1783", "17-81", "Medic 27"):
-    not a name ("County", "Dispatch") and not the radio ID itself."""
+    not a name ("County", "Dispatch"), not "0" (no radio ID) and not the radio ID itself."""
     from .speakers import _SIGN, NOT_A_SIGN
     alias = (alias or "").strip()
-    return bool(alias) and alias != (source or "").strip() and not NOT_A_SIGN.match(alias) \
+    return bool(alias.strip("0")) and alias != (source or "").strip() and not NOT_A_SIGN.match(alias) \
         and re.fullmatch(_SIGN, alias, re.IGNORECASE) is not None
 
 
@@ -301,7 +306,8 @@ class LearnedHints:
                                call.get("id") if call.get("id") is not None else -1, MAX_TALKERS * 2))]
             if conn is not None:
                 from .speakers import learned_signs
-                learned = learned_signs(conn, [source for source, alias in heard if not call_sign(alias, source)])
+                learned = learned_signs(conn, [source for source, alias in heard if not call_sign(alias, source)],
+                                        min_times=LEARNED_SIGN_TIMES)
         except sqlite3.Error as e:
             log.warning("Could not read the talkers' call signs from the call log: %s", e)
         finally:

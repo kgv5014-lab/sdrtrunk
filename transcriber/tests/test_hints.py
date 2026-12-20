@@ -474,3 +474,18 @@ def test_the_service_puts_the_talker_in_the_hint_list(tmp_path, caplog):
         assert worker.prompt_terms("Co PD S1 Patch", None, call=quiet) == before.terms
     assert caplog.records[-1].getMessage() == f"Call {quiet['id']} {before.summary()}"
     assert "talkers" not in before.summary()
+
+
+def test_a_sign_heard_once_is_not_hinted_and_alias_zero_is_no_sign(tmp_path):
+    """T27 review F2, F3: a call sign speakers.py learned from one call isn't fed back to Whisper yet (one
+    mishearing could make itself stick); an alias of "0" (no radio ID) is not a call sign."""
+    db = Database(tmp_path / "calls.db")
+    with db._lock:
+        db._conn.executescript(SPEAKERS_SCHEMA)
+        db._conn.execute("INSERT INTO radio_units (source, unit, shown, times, last_seen) VALUES (?, ?, ?, 1, ?)",
+                         ("1117083", "1783", "17-83", NOW))
+        db._conn.commit()
+    assert learned_signs(db._conn, ["1117083"], min_times=2) == {}
+    assert learned_signs(db._conn, ["1117083"]) == {"1117083": "17-83"}
+    assert SpeakerBook(db)._learned("1117083") == "17-83"   # labels still use it, as before
+    assert not call_sign("0", "") and not call_sign("000", None) and call_sign("1783", "")

@@ -132,7 +132,7 @@ log is old (1-5 a day since 2026-12-09), not from this update. Live since then:
 
 ## Merged, not yet deployed
 
-Nothing.
+- T31 (2026-12-20): every phone alert logs what Bark and ntfy.sh answered (transcriber.log, 'Phone alerts:').
 
 ## Fixed 2026-12-15 (T10)
 

@@ -15,13 +15,14 @@ import re
 import threading
 import time
 
-from .codes import AGENCY_WORDS
+from .codes import AGENCY_WORDS, CodeBook
 from .config import Config
 from .db import Database
 from .geocode import Geocoder
+from .numbers import not_unit, read_numbers
 from .progress import MIN_ITEMS as MIN_JOB_ITEMS, Progress
 from .worker import load_vocabulary
-from .addresses import Found, Gazetteer, words
+from .addresses import Found, Gazetteer, town_key, words
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +116,20 @@ DISPATCH = re.compile(r"\brespond (to|for)\b|\byou('re| are) (responding|en rout
 # A unit, or every unit on a Tac channel, saying it is done: later calls naming it are about something else.
 CLEARED = re.compile(r"\b(available|in service|in quarters|clear(ed)?|10-8|close (it|this) out|"
                      r"back in (service|quarters)|returning)\b", re.IGNORECASE)
+# Town clues, for a street name in several towns (MapWorker.clues_for): tone-outs this long before (and after)
+# a call, calls just before it on its talkgroup (the rest of the dispatch), and a mile marker this close to
+# one of the towns' streets.
+TONE_CLUE_BEFORE_S = 120
+TONE_CLUE_AFTER_S = 60
+CLUE_LOOKBACK_S = 120
+MILEPOST_CLUE_M = 3000
+# A regional service covers several towns, so its name says nothing about which.
+REGIONAL = re.compile(r"\bregional\b", re.IGNORECASE)
+# Unit words that are fire or EMS whatever the talkgroup; any other unit on a police talkgroup is a police car.
+FIRE_EMS_UNIT_WORDS = {"engine", "medic", "ems", "e-m-s", "ms", "ams", "pms", "mb", "ladder", "truck", "tanker",
+                       "rescue", "squad", "ambulance", "chief", "brush", "utility", "qrs", "tower", "battalion"}
+# How the town of a place was chosen travels in call_places.heard after this mark (split_heard).
+NOTE_MARK = "\n"
 ALL_CLEAR = re.compile(r"\ball (the |of the )?(units|apparatus)\b.{0,40}\b(available|clear|cancel)|\bcommand (is )?"
                        r"terminated|\bclose (it|this) out\b|\bterminating command", re.IGNORECASE)
 
@@ -430,6 +445,18 @@ def street_words(label: str | None) -> list[str]:
     return streets
 
 
+def split_heard(heard: str | None) -> tuple[str | None, str | None]:
+    """call_places.heard -> (the words heard, how the town was chosen or None)."""
+    if not heard or NOTE_MARK not in heard:
+        return heard, None
+    words_heard, note = heard.split(NOTE_MARK, 1)
+    return words_heard, note or None
+
+
+def with_note(heard: str | None, note: str | None) -> str | None:
+    return f"{heard or ''}{NOTE_MARK}{note}" if note else heard
+
+
 def distance_m(lat1, lon1, lat2, lon2) -> float:
     dx = (lon2 - lon1) * 111_320 * math.cos(math.radians((lat1 + lat2) / 2))
     dy = (lat2 - lat1) * 110_574
@@ -498,6 +525,9 @@ class MapWorker:
         # The old sample hint list too, since calls already in the log were transcribed with it.
         self.vocabulary = load_vocabulary(config.vocabulary_path)
         self.echo_lists = [self.vocabulary, OLD_SAMPLE_HINTS]
+        # codes.csv's station and police department lists, for town clues; read the first time one is needed.
+        self._codebook: CodeBook | None = None
+        self._codebook_read = False
         # Channel -> (time, incident id or None) of the latest call sending an incident there, placed or not.
         # Unit -> (when it last said it was available or was sent to a call, the incident it was sent to).
         # One pair for each stream of calls, each heard in time order: new calls, the backlog and the older
@@ -911,12 +941,13 @@ class MapWorker:
             self.db.set_map_status(call_id, "noise")
             return
         context = " ".join(filter(None, (call["talkgroup_label"], call["talkgroup_group"])))
-        found = self.gazetteer.find(call["transcript"], context)
+        # Clues are gathered only for a street name in several towns that nothing in the call settled.
+        found = self.gazetteer.find(call["transcript"], context, lambda f: self.clues_for(call, f))
         point, precision = self.place(found, call["call_time"]) if found else (None, None)
         place = None
         if found:
-            place = {"call_id": call_id, "kind": found.kind, "heard": found.heard, "label": found.label,
-                     "precision": precision}
+            place = {"call_id": call_id, "kind": found.kind, "label": found.label, "precision": precision,
+                     "heard": with_note(found.heard, self.town_note(found, point))}
         if edit:
             self.apply_edit(call, edit, place, point)
             return
@@ -939,6 +970,133 @@ class MapWorker:
         log.info("Incident map: call %d at %s (%s)", call_id, found.label, precision)
         if self.on_placed:
             self.on_placed(call_id, place["incident_id"], call)
+
+    # ---- town clues: which town a street name in several towns is in
+
+    @property
+    def codebook(self) -> CodeBook | None:
+        if not self._codebook_read:
+            self._codebook_read = True
+            path = self.config.codes_path
+            self._codebook = CodeBook(path) if path else None
+        return self._codebook
+
+    @codebook.setter
+    def codebook(self, codebook: CodeBook | None):
+        self._codebook, self._codebook_read = codebook, True
+
+    def town_clues(self, call: dict, tones: bool = True) -> dict[str, str]:
+        """Towns a call points to, {town key: evidence}: the stations of the fire and EMS units it names
+        ("Engine 5011" -> station 50 -> "Nazareth Fire/EMS" -> nazareth; a bare "5011" too, unless it is a
+        house number), police cars by their department on a police talkgroup, and with `tones` the tone-outs
+        just before a fire or EMS call ("tone-out Fire 10"). A station named for no town on the map, or a
+        regional one, gives nothing."""
+        text = call.get("transcript") or ""
+        agency = talkgroup_agency(call.get("talkgroup_label"), call.get("talkgroup_group"))
+        police = agency == "police"
+        clues: dict[str, str] = {}
+
+        def add(key, evidence):
+            if key and key not in clues:
+                clues[key] = evidence
+
+        named = []
+        for source in (text, talker(call)):
+            for m in UNIT.finditer(source):
+                if source is text:
+                    named.append(m.span())
+                number = re.sub(r"[- ]", "", m.group(2))
+                word = m.group(1).lower().rstrip(".")
+                if len(number) == 4:
+                    add(self._home_town(number, police and word not in FIRE_EMS_UNIT_WORDS), m.group(0))
+        bare = [m for m in BARE_CALL_SIGN.finditer(text)
+                if not any(start <= m.start() < end for start, end in named)]
+        if bare:
+            numbers = read_numbers(text, self._street_at)
+            for m in bare:
+                if not not_unit(numbers, m.start(1), m.end(1)):
+                    add(self._home_town(m.group(1), police), f"unit {m.group(1)}")
+        if tones and not police and (agency in ("fire", "ems", "fire-ems")
+                                     or call_services(call) & {"fire", "ems"}):
+            t = call["call_time"]
+            pages = self.db.pages(since=t - TONE_CLUE_BEFORE_S, until=t + TONE_CLUE_AFTER_S, limit=10)
+            for page in reversed(pages):        # oldest first
+                if page.get("label"):
+                    add(self._page_town(page["label"]), f"tone-out {page['label']}")
+        return clues
+
+    def clues_for(self, call: dict, found: Found) -> dict[str, str]:
+        """Town clues for a call whose street is in several towns (found.candidates): its own (town_clues),
+        then those of the calls just before it on its talkgroup (the rest of the dispatch, and a mile marker
+        named there), and only when none of those is for one of the street's towns, a recent incident on the
+        map on that street in one of them."""
+        keys = {town_key(t) for t in found.candidates}
+        clues = self.town_clues(call)
+        t = call["call_time"]
+        earlier = [c for c in self.db.transcripts_between(t - CLUE_LOOKBACK_S, t + 1)
+                   if c["id"] != call["id"] and c["talkgroup"] == call.get("talkgroup")
+                   and (c["call_time"], c["id"]) < (t, call["id"])]
+        for other in reversed(earlier):     # nearest first
+            for key, evidence in self.town_clues(other, tones=False).items():
+                clues.setdefault(key, evidence)
+            milepost = self.gazetteer.milepost_in(other["transcript"])
+            if milepost and milepost.points:
+                town = self.gazetteer.nearest_town(found, *milepost.points[0], within_m=MILEPOST_CLUE_M)
+                if town:
+                    clues.setdefault(town_key(town), f"mile marker {milepost.label}")
+        if keys & clues.keys():
+            return clues
+        streets = set(street_words(found.label))
+        if streets:
+            window = self.config.map.incident_window_minutes * 60
+            for incident in self.db.nearby_incidents(t - window, t + 60):
+                label = incident["label"] or ""
+                town = label.rsplit(",", 1)[1].strip() if "," in label else ""
+                if not town or "/" in town:
+                    continue
+                key = town_key(town)
+                if key in keys and streets & set(street_words(label)):
+                    clues.setdefault(key, f"incident at {label}")
+        return clues
+
+    def town_note(self, found: Found, point: tuple[float, float] | None) -> str | None:
+        """How the town of a found place was chosen, for the map: "town from Engine 5011", "guessed
+        Nazareth; Main Street is also in Bethlehem", "Main Street is in Bethlehem, Nazareth; town not known",
+        or None when the call named the town (or the street is in one town)."""
+        if found.town_how:
+            return f"town from {found.town_how}"
+        if not found.candidates:
+            return None
+        if found.kind == "address" and found.streets:
+            name = found.streets[0].name
+        else:
+            name = found.label.rsplit(", ", 1)[0] if found.kind == "landmark" else found.label.split(",")[0]
+        guess = self.gazetteer.nearest_town(found, *point) if point else None
+        if guess:
+            return f"guessed {guess}; {name} is also in {_towns_text([t for t in found.candidates if t != guess])}"
+        return f"{name} is in {_towns_text(found.candidates)}; town not known"
+
+    def _home_town(self, call_sign: str, police: bool) -> str | None:
+        codebook = self.codebook
+        name = codebook.home_of(call_sign, police) if codebook else None
+        if not name or REGIONAL.search(name):
+            return None
+        return self.gazetteer.town_named(name)
+
+    def _page_town(self, label: str) -> str | None:
+        """The town a tone-out's name points to: its station ("Fire 10"), or a town it names."""
+        m = re.search(r"\b(\d{1,2})\b", label)
+        codebook = self.codebook
+        name = codebook.station_name(m.group(1)) if m and codebook else None
+        name = name or label
+        return None if REGIONAL.search(name) else self.gazetteer.town_named(name)
+
+    def _street_at(self, text: str, position: int) -> bool:
+        """A street on the map starts there (with or without "Street"): the number before it is a house number."""
+        if position >= len(text) or not (text[position].isupper() or text[position].isdigit()):
+            return False
+        mentions = self.gazetteer.mentions(words(text[position:position + 60]))
+        return bool(mentions) and mentions[0].start == 0
 
     def join_without_place(self, call: dict) -> bool:
         """Joins a call that names no place to an incident: by a unit it names, then by the Tac
@@ -1346,3 +1504,9 @@ class MapWorker:
             changes.update(lat=point[0], lon=point[1], label=found.label)
         self.db.update_incident(nearest["id"], **changes)
         return nearest["id"]
+
+
+def _towns_text(towns: list[str], most: int = 5) -> str:
+    """"Bethlehem, Nazareth"; past `most` towns, "and 3 more"."""
+    shown = ", ".join(towns[:most])
+    return shown + (f" and {len(towns) - most} more" if len(towns) > most else "")

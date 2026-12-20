@@ -73,6 +73,16 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   the Performance settings page also goes back to the Java loop (after SDRTrunk restarts), along with every other
   vector operation.
   The benchmark: `.\gradlew.bat channelizerFilterBenchmark` (report in `build\channelizer-filter-benchmark.txt`).
+* SDRTrunk Plus: diagnostics, to find out what causes sample drops and stops. SDRTrunk keeps a `diagnostics` folder
+  next to its `logs` folder (in the folder that the `Application Root:` line at the start of `sdrtrunk_app.log`
+  names) with: `gc.log`, Java's memory
+  clean-up pauses (6 files of 20 MB at most); a flight recording to open in JDK Mission Control (the last 2 days, 500
+  MB at most, in the `jfr` folder while SDRTrunk runs, saved as `sdrtrunk-<date>-<time>.jfr` when it closes; the 2
+  newest from earlier runs are kept, so about 1.6 GB at most in all); and Java crash reports (`hs_err_pid*.log`,
+  moved there when SDRTrunk starts again after a crash). The recording costs about 1% of the CPU. To turn the GC log
+  and the recording off, set the `SDR_TRUNK_OPTS` variable (as described just above) to `-Dsdrtrunk.diagnostics=off`
+  (several settings go in the same variable, separated by a space) and restart. `sdrtrunk_app.log` now leaves out
+  debug lines, except the one-line vector calibration summary at each start; every other line stays as before.
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

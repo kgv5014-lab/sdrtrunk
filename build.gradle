@@ -350,8 +350,13 @@ def jdk_download_windows_aarch64 = jdk_download_base + "windows-aarch64-full.zip
  * @return configured task.
  */
 def configure(RuntimeZipTask rt, List<String> jvmArgs) {
-    //Use the correct set of JVM arguments, plus the startup splash screen that the runtime task copies to lib
-    rt.extension.launcherData.get().jvmArgs = jvmArgs + ['-splash:{{BIN_DIR}}/../lib/sdrtrunk-splash.png']
+    //Use the correct set of JVM arguments, plus the startup splash screen that the runtime task copies to lib, plus
+    //SDRTrunk Plus: Java crash reports (hs_err) in a fixed folder.  Java only takes this folder at startup and the
+    //launcher doesn't know the application folder (a stored setting), so the reports go to 'diagnostics' in the
+    //program folder and the next start moves them to the application folder's 'diagnostics' folder (JvmDiagnostics,
+    //which also makes this folder: Java doesn't make it).  Gradle writes %p as %%p in the Windows script.
+    rt.extension.launcherData.get().jvmArgs = jvmArgs + ['-splash:{{BIN_DIR}}/../lib/sdrtrunk-splash.png',
+            '-XX:ErrorFile={{BIN_DIR}}/../diagnostics/hs_err_pid%p.log']
 
     //Additional modules to include with auto-detected modules.
     //jdk.charsets - NXDN BIG5 encoding support
@@ -361,11 +366,12 @@ def configure(RuntimeZipTask rt, List<String> jvmArgs) {
     //java.management for JVM resource monitoring
     //jdk.management for the process CPU usage in the status bar (com.sun.management.OperatingSystemMXBean)
     //java.sql, java.naming, java.security.jgss, jdk.net - call database JDBC drivers and connection pool
+    //jdk.jfr - SDRTrunk Plus: continuous flight recording for diagnostics (JvmDiagnostics)
     //jdk.zipfs - web server (Jetty 12 serves the bundled web client from the jar through the zip file system)
     //java.base, java.desktop, java.logging, java.net.http, java.prefs, javafx.controls - required by sdrtrunk (jdeps)
     rt.extension.addModules('jdk.charsets', 'jdk.crypto.ec', 'jdk.incubator.vector', 'jdk.accessibility', 'java.management',
             'jdk.management', 'java.base', 'java.desktop', 'java.logging', 'java.net.http', 'java.prefs', 'javafx.controls',
-            'java.sql', 'java.naming', 'java.security.jgss', 'jdk.net', 'jdk.zipfs',
+            'java.sql', 'java.naming', 'java.security.jgss', 'jdk.net', 'jdk.zipfs', 'jdk.jfr',
             'javafx.swing') //javafx.swing: SDRTrunk Plus Swing panels shown in the JavaFX window
 
     //Use only the modules listed above.  The runtime plugin's module auto-detection uses a bundled ASM library that

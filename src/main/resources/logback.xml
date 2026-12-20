@@ -27,9 +27,14 @@
     </encoder>
   </appender>
           
-  <root level="DEBUG">
+  <!-- SDRTrunk Plus: INFO, so debug messages are not built only to be dropped.  ApplicationLog sets the same level
+       when the log file starts. -->
+  <root level="INFO">
     <appender-ref ref="STDOUT" />
   </root>
+
+  <!-- SDRTrunk Plus: keep the one-line vector calibration summary that each start logs at DEBUG -->
+  <logger name="io.github.dsheirer.vector.calibrate.CalibrationManager" level="DEBUG" />
 
   <!-- Apache Mina TCP/HTTP library -->
   <logger name="org.apache.mina" level="INFO" />

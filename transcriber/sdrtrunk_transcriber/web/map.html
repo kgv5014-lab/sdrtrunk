@@ -58,6 +58,7 @@
   .empty { color: var(--muted); padding: 12px; }
   .pop { max-width: 360px; }
   .pop .where { font-size: 15px; font-weight: 600; }
+  .town-note { font-size: 12px; color: var(--muted); font-style: italic; }
   .pop .call { border-top: 1px solid #ddd; padding-top: 6px; margin-top: 6px; }
   .pop audio { width: 100%; height: 28px; margin-top: 4px; }
   /* Stays at the top while the popup scrolls to the call playing, so Back and Next are always in reach. */
@@ -328,9 +329,19 @@ function updates(incident) {
   return box;
 }
 
+// How the town of the incident's place was chosen when its street is in several towns ("town from Engine 5011",
+// "guessed Nazareth; Main Street is also in Bethlehem"): the map worker writes it after a line break in the
+// place's heard words, on the call that gave the incident its place.
+function townNote(incident) {
+  const call = incident.calls.find(c => c.label === incident.label && (c.heard || '').includes('\n'));
+  return call ? call.heard.slice(call.heard.indexOf('\n') + 1) : '';
+}
+
 function popup(incident) {
   const box = el('div', 'pop');
   box.append(el('div', 'where', incident.label || 'Unknown place'));
+  const town = townNote(incident);
+  if (town) box.append(el('div', 'town-note', town.charAt(0).toUpperCase() + town.slice(1)));
   if (incident.category || incident.nature) { const what = el('div'); what.append(describe(incident)); box.append(what); }
   if ((incident.services || []).length) { const svc = el('div'); svc.append(services(incident)); box.append(svc); }
   if (incident.summary) box.append(summary(incident, true));

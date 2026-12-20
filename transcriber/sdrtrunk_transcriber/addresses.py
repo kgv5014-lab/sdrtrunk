@@ -54,6 +54,9 @@ JOINERS = {"and", "at", "near", "by", "off", "of", "with", "x", "the", "on", "be
 UNIT_WORDS = {"engine", "medic", "ladder", "tanker", "truck", "rescue", "squad", "ems", "unit", "car", "chief",
               "station", "ambulance", "qrs", "qrv", "brush", "tower", "utility", "box", "number", "battalion",
               "deputy", "assistant", "officer", "badge", "sector", "zone", "company", "tac", "channel", "ops"}
+# Words just before a second street that make it the cross street of an address: "cross of Broad",
+# "between Broad and Oak", "corner of Broad".
+CROSS_WORDS = {"cross", "crossing", "corner", "between", "near", "off"}
 TRANSPORT_WORDS = {"transport", "transporting", "transported", "transports", "enroute", "arriving", "arrived",
                    "admitted", "releasing", "clear"}
 NUMBER = re.compile(r"^\d{1,5}[a-z]?$")
@@ -188,6 +191,11 @@ class Found:
     towns: set = field(default_factory=set)
     number: str | None = None         # the house number of an address
     block: bool = False               # "1200 block of"
+    # A street name in several towns: the towns it is in (display names, sorted) while nothing settled
+    # which, else empty. town_how: what settled it ("cross street Broad Street", "Engine 5011"), or None
+    # when the call (or nothing) named the town.
+    candidates: list = field(default_factory=list)
+    town_how: str | None = None
 
 
 class Projection:
@@ -367,9 +375,16 @@ class Gazetteer:
 
     # ---- finding places in text
 
-    def find(self, text: str, context: str | None = None) -> Found | None:
+    def find(self, text: str, context: str | None = None, clues=None) -> Found | None:
         """The best address, intersection or landmark in a transcript, or None. `context` (the
-        talkgroup name) can name the town."""
+        talkgroup name) can name the town.
+
+        A street name in several towns (Main Street) is settled, in this order, by a town said in the
+        call ("in Bethlehem") or the talkgroup name; then by a cross street that is in only one of the
+        street's towns; then by `clues`, {town key: evidence} such as {"nazareth": "Engine 5011"}, when
+        exactly one of them is for one of the street's towns. `clues` may be a function of the Found,
+        called only for such a street, so the clues are gathered only when they can matter. Nothing
+        settled: Found.candidates lists the towns."""
         self.reload_if_changed()
         if not text:
             return None
@@ -381,14 +396,104 @@ class Gazetteer:
         if milepost:
             return milepost
         mentions = self._mentions(w)
+        found = self._best(w, mentions, towns)
+        if found is None or not found.candidates:
+            return found
 
-        address = self._address(w, mentions, towns)
-        if address:
-            return address
-        crossing = self._intersection(w, mentions, towns)
-        if crossing:
-            return crossing
-        return self._landmark(w, towns)
+        keys = {town_key(t) for t in found.candidates}
+        picked = self._cross_street(w, mentions, found, keys)
+        if picked is None and clues:
+            if callable(clues):
+                clues = clues(found) or {}
+            hits = {key: how for key, how in clues.items() if key in keys}
+            if len(hits) == 1:
+                picked = next(iter(hits.items()))
+        if picked is None:
+            return found
+        key, how = picked
+        settled = self._best(w, mentions, {key})
+        if settled is None or settled.candidates or (settled.kind, settled.heard) != (found.kind, found.heard):
+            return found
+        settled.town_how = how
+        return settled
+
+    def _best(self, w, mentions, towns) -> Found | None:
+        return (self._address(w, mentions, towns) or self._intersection(w, mentions, towns)
+                or self._landmark(w, towns))
+
+    def _cross_street(self, w, mentions, found: Found, keys: set[str]) -> tuple[str, str] | None:
+        """(town key, "cross street Broad Street") when another street named in the call is in only one of
+        the towns the found street is in, and no other one points elsewhere."""
+        if found.kind not in ("address", "intersection"):
+            return None
+        own = {_name_key(s.name) for s in found.streets}
+        hits: dict[str, str] = {}
+        for m in mentions:
+            if own & {_name_key(s.name) for s in m.streets}:
+                continue
+            # A street name without "Street" is too often an ordinary word, unless "cross of" says so.
+            if not m.strong and not CROSS_WORDS & set(w[max(0, m.start - 2):m.start]):
+                continue
+            here = {s.town_key: s.name for s in m.streets if s.town_key in keys}
+            if len(here) == 1:
+                key, name = next(iter(here.items()))
+                hits.setdefault(key, name)
+        if len(hits) != 1:
+            return None
+        key, name = next(iter(hits.items()))
+        return key, f"cross street {name}"
+
+    def town_named(self, text: str | None) -> str | None:
+        """The one town a name says ("Nazareth Fire/EMS" -> "nazareth", "Palmer Fire" -> "palmer twp"),
+        else None (no town, or two: "Bath/East Allen Fire")."""
+        w = words(text or "")
+        found: set[str] = set()
+        i = 0
+        while i < len(w):
+            for length in range(min(4, len(w) - i), 0, -1):
+                key = tuple(w[i:i + length])
+                if key in self.towns:
+                    keys = self.towns[key]
+                    if key[-1] not in ("twp", "township"):
+                        keys = {k for k in keys if not k.endswith(" twp")} or keys
+                    found |= keys
+                    i += length
+                    break
+            else:
+                i += 1
+        return next(iter(found)) if len(found) == 1 else None
+
+    def milepost_in(self, text: str | None) -> Found | None:
+        """A highway mile marker in a transcript, placed, or None."""
+        return self._milepost(text) if text else None
+
+    def nearest_town(self, found: Found, lat: float, lon: float, within_m: float | None = None) -> str | None:
+        """Which of found.candidates a point is in: the town whose streets of that name run nearest to it
+        (a landmark: the one picked). None without shapes, or when none is within within_m."""
+        if not found.candidates:
+            return None
+        if found.kind == "landmark":
+            town = found.label.rsplit(", ", 1)[-1] if ", " in found.label else ""
+            return town if town in found.candidates else None
+        names = {_name_key(s.name) for s in found.streets}
+        by_town: dict[str, list[Street]] = {}
+        for street in self.streets_named(names):
+            if street.town in found.candidates and street.lines:
+                by_town.setdefault(street.town, []).append(street)
+        best = None
+        for town, streets in by_town.items():
+            d = self.distance_to(streets, lat, lon)
+            if d is not None and (within_m is None or d <= within_m) and (best is None or d < best[0]):
+                best = (d, town)
+        return best[1] if best else None
+
+    def streets_named(self, name_keys) -> list[Street]:
+        """Every town's street of these names (as _name_key writes them)."""
+        out = []
+        for key in name_keys:
+            core, _ = split_name(key)
+            out += [s for s in self.by_core.get(core, []) if _name_key(s.name) == key and s not in out]
+        return out
 
     def _milepost(self, text: str) -> Found | None:
         """A highway mile marker: "337.5 Route 22 East", "78 westbound, mile marker 72.4"."""
@@ -498,7 +603,8 @@ class Gazetteer:
             heard_from = j - 1 - (1 if block and w[j - 1] == "hundred" else 0)
             query = f"{number} {street.name}, {town + ', ' if town else ''}Pennsylvania"
             return Found("address", " ".join(w[max(0, heard_from):m.end]), label, query, streets,
-                         towns={s.town_key for s in streets}, number=number, block=block)
+                         towns={s.town_key for s in streets}, number=number, block=block,
+                         candidates=sorted(town_names) if len(town_names) > 1 else [])
         return None
 
     def _intersection(self, w, mentions, towns) -> Found | None:
@@ -524,7 +630,8 @@ class Gazetteer:
             town = town_list[0] if len(town_list) == 1 else (" / ".join(town_list[:2]) if town_list else "")
             label = f"{sa.name} & {sb.name}" + (f", {town}" if town else "")
             return Found("intersection", " ".join(w[a.start:b.end]), label, None, [sa, sb], points,
-                         {s.town_key for pair in pairs for s in pair})
+                         {s.town_key for pair in pairs for s in pair},
+                         candidates=town_list if len(points) > 1 and len(town_list) > 1 else [])
         return None
 
     def _landmark(self, w, towns) -> Found | None:
@@ -543,7 +650,9 @@ class Gazetteer:
                 label = mark.name + (f", {mark.town}" if mark.town else "")
                 points = [(mark.lat, mark.lon)] if mark.lat is not None and mark.lon is not None else []
                 query = None if points else f"{mark.name}, {mark.town + ', ' if mark.town else ''}Pennsylvania"
-                return Found("landmark", " ".join(w[i:i + length]), label, query, [], points)
+                town_names = sorted({m.town for m in marks if m.town})
+                return Found("landmark", " ".join(w[i:i + length]), label, query, [], points,
+                             candidates=town_names if len(town_names) > 1 else [])
         return None
 
     # ---- geometry

@@ -289,6 +289,25 @@ class CodeBook:
         self.reload_if_changed()
         return {int(code) for code in self._stations if code.isdigit()}
 
+    def station_name(self, number: int | str) -> str | None:
+        """A fire / EMS station's name from the list ("10" -> "Bethlehem Fire/EMS"), or None."""
+        self.reload_if_changed()
+        return self._stations.get(str(number).zfill(2))
+
+    def home_of(self, call_sign: str, police: bool = False) -> str | None:
+        """Whose a four-digit call sign is: its station ("5011" -> station 50's name), or with police its
+        department (police-esn rows). None when that number is not in the list, or the last two digits are
+        no unit type in a list that has unit types."""
+        self.reload_if_changed()
+        if not re.fullmatch(r"\d{4}", call_sign or ""):
+            return None
+        if police:
+            return self._police.get(call_sign[:2])
+        station = self._stations.get(call_sign[:2])
+        if station and self._suffixes and not any(s.low <= int(call_sign[2:]) <= s.high for s in self._suffixes):
+            return None
+        return station
+
     def prompt_terms(self) -> list[str]:
         self.reload_if_changed()
         return list(self._prompt)

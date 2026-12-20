@@ -314,7 +314,26 @@ What happens to each transcribed call:
    Northampton", "Route 22 at Freemansburg Ave", "Main Street between 3rd and 4th") or a landmark
    ("Easton Hospital"). Unit numbers aren't house numbers ("Engine 4 Route 22", "Medic 2081 Main St").
    "In Nazareth", "Palmer Township" or a town in the talkgroup name picks the town when a street name
-   exists in several.
+   exists in several. When nothing names the town, these clues pick it, in this order:
+   * a **cross street** that is in only one of those towns ("120 Main Street, cross of Broad Street");
+   * the **units sent**: a call sign's station number, looked up in the `station` rows of `codes.csv`
+     ("Engine 5011" is station 50, "Nazareth Fire/EMS", so Nazareth). A bare "5011" counts too, but not a
+     house number ("5011 Main Street"). On a police talkgroup, police cars go by their `police-esn` row.
+     A station whose name has no town on the map, or a regional one ("Northampton Regional EMS"), says
+     nothing;
+   * a **tone-out** just before a fire or EMS call ("Fire 10" is station 10's town); never for a police
+     call;
+   * the same clues in the **calls just before** on the same talkgroup (the rest of the dispatch), or a
+     **mile marker** named there close to one of the towns. These are used only when the call's own units
+     and tone-out don't pick a town. Looking back stops at an earlier call that names another place (that
+     was a dispatch before this one), and skips a call already on an incident elsewhere;
+   * last, an **incident on the map** in the last 45 minutes on that street in one of the towns.
+
+   A clue only counts for a town the street is in, and two clues for two of its towns settle nothing.
+   The popup says how the town was chosen, under the address, for example "Town from Engine 5011",
+   "Town from cross street Broad Street", "Guessed Nazareth; Main Street is also in Bethlehem" (placed
+   by the online search without a town) or "Main Street is in Bethlehem, Nazareth; town not known".
+   Streets in only one town are found exactly as before, and nothing is shown for them.
 2. **Put it on the map.** Intersections and landmarks are placed offline from `places-geo.json`. House
    addresses are looked up with OpenStreetMap's free search, at most one a second, and every answer is
    saved in `calls.db` so nothing is looked up twice. Answers that aren't on the named street are

@@ -87,6 +87,8 @@ public class AviationMute
         NOT_RUNNING(" (transcriber not running)"),
         /** It didn't answer in time, or the connection broke. */
         NOT_ANSWERING(" (transcriber not answering)"),
+        /** It answered 503: it is running but still starting up. */
+        STARTING(" (transcriber still starting)"),
         /** It answered with an error (404: an older transcriber, or its Listen page is turned off). */
         ERROR(" (transcriber answered with an error)");
 
@@ -342,8 +344,9 @@ public class AviationMute
 
             if(response.statusCode() / 100 != 2 || !apply(response.body()))
             {
-                //An older transcriber, or one with [listen] turned off, answers 404: the last answer is kept (none = not muted)
-                setReach(Reach.ERROR);
+                //An older transcriber, or one with [listen] turned off, answers 404; one starting up answers 503.
+                //The last answer is kept (none = not muted)
+                setReach(reachOf(response.statusCode()));
                 logFailure("transcriber at " + url + " answered " + response.statusCode());
             }
             else
@@ -400,10 +403,8 @@ public class AviationMute
 
                 if(response.statusCode() / 100 != 2)
                 {
-                    return failed(muted, Reach.ERROR, "the transcriber at " + url + " answered " +
-                        response.statusCode() + " - is it running, with [listen] turned on?",
-                        "the transcriber answered " + response.statusCode() + " (it may be an older version, or " +
-                            "its Listen page is turned off)");
+                    return failed(muted, reachOf(response.statusCode()), "the transcriber at " + url + " answered " +
+                        response.statusCode(), problemOf(response.statusCode()));
                 }
 
                 if(!apply(response.body()))
@@ -446,6 +447,27 @@ public class AviationMute
         }
 
         return Reach.NOT_ANSWERING;
+    }
+
+    /**
+     * What a non-2xx answer means: 503 is a transcriber still starting up, anything else an error.
+     */
+    static Reach reachOf(int statusCode)
+    {
+        return statusCode == 503 ? Reach.STARTING : Reach.ERROR;
+    }
+
+    /**
+     * Plain words for a click the transcriber answered with a non-2xx status.
+     */
+    static String problemOf(int statusCode)
+    {
+        return switch(statusCode)
+        {
+            case 503 -> "the transcriber is still starting (wait a few seconds)";
+            case 404 -> "the transcriber answered 404 (it may be an older version, or its Listen page is turned off)";
+            default -> "the transcriber answered with an error (" + statusCode + ")";
+        };
     }
 
     /**

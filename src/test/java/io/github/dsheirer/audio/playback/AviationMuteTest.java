@@ -195,6 +195,32 @@ public class AviationMuteTest
     }
 
     @Test
+    void aClickWhileTheTranscriberIsStartingSaysItIsStarting() throws Exception
+    {
+        String url = transcriber(503, "{\"detail\": \"Still starting up\"}", null);
+
+        AviationMute.SwitchResult result = AviationMute.set(url, true).get(20, TimeUnit.SECONDS);
+
+        assertFalse(result.ok());
+        assertTrue(result.message().contains("the transcriber is still starting"), result.message());
+        assertFalse(result.message().contains("older version"), result.message());
+        assertFalse(AviationMute.isMuted());
+        assertEquals(AviationMute.Reach.STARTING, AviationMute.getReach());
+        assertEquals("Mute Aviation Audio (transcriber still starting)", AviationMute.menuText());
+    }
+
+    @Test
+    void thePollSaysTheTranscriberIsStartingAndOtherErrorsAreErrors() throws Exception
+    {
+        AviationMute.refresh(AviationMute.muteUrl(transcriber(503, "{\"detail\": \"Still starting up\"}", null)));
+        assertEquals("Mute Aviation Audio (transcriber still starting)", AviationMute.menuText());
+
+        AviationMute.refresh(AviationMute.muteUrl(transcriber(500, "{\"detail\": \"boom\"}", null)));
+        assertEquals("Mute Aviation Audio (transcriber answered with an error)", AviationMute.menuText());
+        assertEquals("the transcriber answered with an error (500)", AviationMute.problemOf(500));
+    }
+
+    @Test
     void aBadAddressIsTold() throws Exception
     {
         AviationMute.SwitchResult result = AviationMute.set("not a web address", true).get(20, TimeUnit.SECONDS);

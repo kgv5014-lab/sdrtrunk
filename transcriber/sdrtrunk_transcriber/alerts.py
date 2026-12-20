@@ -20,6 +20,7 @@ import string
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from urllib.parse import urlsplit
 
 import requests
 
@@ -44,6 +45,27 @@ ZONE_REPEAT_S = 600
 # Do Not Disturb (iOS asks once to allow them for Bark); time-sensitive ones show through Focus modes;
 # the rest (medevac landings, 121.5, dongle problems, summaries, tests) are ordinary notifications.
 BARK_LEVELS = {"zone": "critical", "incident": "timeSensitive", "page": "timeSensitive"}
+# Seconds to wait for Bark's server or ntfy.sh to answer.
+TIMEOUT_S = 15
+
+
+def _host(url: str) -> str:
+    """Only the server's name for the log: the rest of a Bark or ntfy address is the device key or topic."""
+    return urlsplit(url).hostname or "the server"
+
+
+def _hide(text, url: str, *secrets: str) -> str:
+    """`text` (an error or a server's answer) with the address cut to its host and each secret starred out."""
+    text = str(text).replace(url, _host(url))
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
+def _quote(text: str) -> str:
+    text = " ".join(text.split())
+    return repr(text if len(text) <= 200 else text[:199] + "…")
 
 
 def _type(name: str | None) -> str:
@@ -73,24 +95,54 @@ def bark_encrypt(payload: dict, key: str, mode: str) -> tuple[str, str]:
 
 
 def bark_push(settings, title: str, message: str, priority: int | None = 3, click: str | None = None,
-              session=None, level: str | None = None):
+              session=None, level: str | None = None, what: str | None = None) -> bool:
     """Sends one push to the Bark app with the [alerts] settings, encrypted when a key is set.
     `level` is Bark's critical, timeSensitive, active or passive; without it, priority 4 and up is
-    time-sensitive (shows through Focus modes)."""
+    time-sensitive (shows through Focus modes). `what` names the push in the log ("zone alert <id>").
+    Logs Bark's answer either way, never the device key or the encryption key; True when Bark took it."""
+    what = what or f"push {title!r}"
     push = {"title": title, "body": message or title, "group": "SDRTrunk",
             "level": level or ("timeSensitive" if (priority or 3) >= 4 else "active")}
     if click:
         push["url"] = click
-    url = f"{settings.bark_server.rstrip('/')}/{settings.bark_key.strip()}"
+    key = settings.bark_key.strip()
+    url = f"{settings.bark_server.rstrip('/')}/{key}"
+    host = _host(url)
+
+    def hide(text) -> str:
+        return _hide(text, url, key, settings.bark_encryption_key)
+
+    started = time.monotonic()
     try:
         if settings.bark_encryption_key:
             ciphertext, iv = bark_encrypt(push, settings.bark_encryption_key, settings.bark_encryption_mode)
             push = {"ciphertext": ciphertext, "iv": iv}
-        reply = (session or requests).post(url, data=push, timeout=15)
-        reply.raise_for_status()
+        reply = (session or requests).post(url, data=push, timeout=TIMEOUT_S)
     except Exception as e:
         hint = "; run install.bat to add it" if isinstance(e, ImportError) else ""
-        log.warning("Phone alerts: sending to Bark failed (%s%s)", e, hint)
+        log.warning("Phone alerts: sending %s to Bark at %s failed (%s: %s%s)", what, host, type(e).__name__,
+                    hide(e), hint)
+        return False
+    took = time.monotonic() - started
+    try:
+        answer = reply.json()
+    except ValueError:
+        answer = None
+    said = hide(answer.get("message") or "") if isinstance(answer, dict) else ""
+    if not 200 <= reply.status_code < 300:
+        log.warning("Phone alerts: sending %s to Bark at %s failed (HTTP %d%s, %.1f s)", what, host,
+                    reply.status_code, f", Bark says {_quote(said)}" if said else "", took)
+        return False
+    if not isinstance(answer, dict) or "code" not in answer:
+        log.warning("Phone alerts: Bark at %s answered %s with HTTP %d but not the expected answer: %s (%.1f s)",
+                    host, what, reply.status_code, _quote(hide(reply.text)), took)
+        return False
+    if str(answer["code"]) != "200":
+        log.warning("Phone alerts: Bark at %s did not take %s: code %s, Bark says %s (HTTP %d, %.1f s)",
+                    host, what, hide(answer["code"]), _quote(said), reply.status_code, took)
+        return False
+    log.info("Phone alerts: Bark took %s (code 200, %.1f s)", what, took)
+    return True
 
 
 def wakeup_topic(base_url: str, topic: str) -> str:
@@ -210,25 +262,38 @@ class Alerter:
         if level:
             alert["level"] = level  # Bark level for this one alert, instead of the one for its kind
         self.db.add_alert(alert)
-        log.info("Phone alert: %s: %s", title, message.replace("\n", " / "))
+        log.info("Phone alert: %s: %s [%s alert %s]", title, message.replace("\n", " / "), kind, alert["id"])
         if self.base_url and self.settings.wakeup_url:
-            self._submit(self._wake, alert["id"])
+            self._submit(self._wake, alert)
         if self.settings.bark_key:
             self._submit(self._bark, alert)
         return self.to_ntfy(alert)
 
     def _bark(self, alert: dict):
         bark_push(self.settings, alert["title"], alert["message"], alert["priority"], alert["click"], self.session,
-                  level=alert.get("level") or BARK_LEVELS.get(alert["kind"], "active"))
+                  level=alert.get("level") or BARK_LEVELS.get(alert["kind"], "active"),
+                  what=f"{alert['kind']} alert {alert['id']}")
 
-    def _wake(self, alert_id: str):
-        url = f"{self.settings.wakeup_url.rstrip('/')}/{wakeup_topic(self.base_url, self.settings.topic)}"
+    def _wake(self, alert: dict):
+        """The iPhone wake-up through ntfy.sh. Logs its answer, never the topic (only the server's name)."""
+        topic = wakeup_topic(self.base_url, self.settings.topic)
+        url = f"{self.settings.wakeup_url.rstrip('/')}/{topic}"
+        host, what = _host(url), f"{alert['kind']} alert {alert['id']}"
+        started = time.monotonic()
         try:
-            reply = self.session.post(url, data=b"", headers={"X-Poll-ID": alert_id}, timeout=15)
-            reply.raise_for_status()
+            reply = self.session.post(url, data=b"", headers={"X-Poll-ID": alert["id"]}, timeout=TIMEOUT_S)
         except Exception as e:
-            log.warning("Phone alerts: the iPhone wake-up ping failed (%s); the alert shows when the app "
-                        "is opened", e)
+            log.warning("Phone alerts: the iPhone wake-up ping for %s via %s failed (%s: %s); the alert shows "
+                        "when the app is opened", what, host, type(e).__name__,
+                        _hide(e, url, topic, self.settings.topic))
+            return
+        took = time.monotonic() - started
+        if not 200 <= reply.status_code < 300:
+            log.warning("Phone alerts: the iPhone wake-up ping for %s via %s failed (HTTP %d, %.1f s); the alert "
+                        "shows when the app is opened", what, host, reply.status_code, took)
+            return
+        log.info("Phone alerts: ntfy wake-up for %s sent via %s (HTTP %d, %.1f s)", what, host, reply.status_code,
+                 took)
 
     # ---- what the ntfy app reads
 

@@ -100,6 +100,8 @@ Left over: Gradle's daemon from the updater's build, elevated, about 450 MB, unt
 
 ## Merged, not yet deployed
 
+- T27 (2026-12-19): Whisper's hint list now names the unit talking (from its SDRTrunk alias, or the call sign
+  learned for its radio ID) and the units heard on the same talkgroup in the last 10 minutes.
 - T28 (2026-12-19): the updater's build leaves no admin Gradle helper (about 450 MB) running afterwards.
 
 ## Fixed 2026-12-15 (T10)
@@ -109,8 +111,8 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master + T18, 2026-12-17 22:30, live system running, BelowNormal, PC busy): 810 tests,
-  810 passed, 0 failed, 1011 s. Before: master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
+- **Transcriber** (master + T27, 2026-12-19, live system running, BelowNormal): 824 tests, 824 passed, 0
+  failed, 134 s. Before: master + T18 (2026-12-17): 810 passed in 1011 s (PC busy). Before: master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
 - **Java** (master + T16, 8bc30732, 2026-12-17, SDRTrunk not running, BelowNormal): `gradlew.bat test --no-daemon

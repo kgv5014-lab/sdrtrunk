@@ -291,6 +291,10 @@ END;
 # only, like any rebuild; older incidents stay as they were placed.
 MAP_VERSION = 7
 
+# How hard each save waits for the disk (Database.__init__). NORMAL with WAL: safe against a crash of this
+# program; a Windows crash or power cut can lose the last moments of saves, without corrupting the file.
+SYNCHRONOUS = "NORMAL"
+
 CALL_FIELDS = (
     "call_time", "received_at", "system_id", "system_label", "talkgroup", "talkgroup_label",
     "talkgroup_group", "source", "talker_alias", "frequency", "patches", "audio_path", "air",
@@ -337,6 +341,9 @@ class Database:
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
+        # A setting of each connection, not of the file (SYNCHRONOUS). With WAL, NORMAL waits for the disk only
+        # at checkpoints instead of at every save.
+        self._conn.execute(f"PRAGMA synchronous={SYNCHRONOUS}")
         # A new call log has nothing on the map to rebuild.
         fresh = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'calls'").fetchone() is None
         self._conn.executescript(SCHEMA)
@@ -443,6 +450,13 @@ class Database:
         with self._lock:
             self._followers.setdefault(kind, []).append(changes)
         return changes
+
+    def marker(self) -> tuple[int, int]:
+        """Changes when anything in the call log may have changed, so a page's answer can be kept until then
+        (server.py): rows written through this program's connection (any module, triggers too) and saves by
+        another program (PRAGMA data_version). One tiny query, no table is read."""
+        with self._lock:
+            return self._conn.total_changes, self._conn.execute("PRAGMA data_version").fetchone()[0]
 
     def _changed(self, kind: str, ids=None):
         """Called with the lock held, after a write. ids None: anything of this kind may have changed."""
@@ -634,6 +648,27 @@ class Database:
         with self._lock:
             return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
 
+    def pages_around(self, times, before: float, after: float, limit: int) -> dict[float, list[dict]]:
+        """pages(t - before, t + after, limit=limit) for many times t at once, by t: one query per 500 times
+        (it was one per time). Same rows in the same order."""
+        found: dict[float, list[dict]] = {}
+        wanted = sorted(set(times))
+        limit = max(1, min(limit, 1000))
+        with self._lock:
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start:start + 500]
+                rows = self._conn.execute(
+                    f"WITH w(t) AS (VALUES {', '.join('(?)' for _ in chunk)}) "
+                    "SELECT w.t AS _t, p.* FROM w JOIN pages p ON p.page_time >= w.t - ? AND p.page_time < w.t + ? "
+                    # pages() reads the time index backwards: newest first, the later one first at the same time.
+                    "ORDER BY w.t, p.page_time DESC, p.id DESC", [*chunk, before, after]).fetchall()
+                for row in rows:
+                    page = dict(row)
+                    kept = found.setdefault(page.pop("_t"), [])
+                    if len(kept) < limit:
+                        kept.append(page)
+        return found
+
     def pages_between(self, since: float, until: float) -> list[dict]:
         """All tone-outs in [since, until), oldest first."""
         with self._lock:
@@ -747,7 +782,26 @@ class Database:
 
     def incidents(self, since: int | None = None, until: int | None = None, hidden: bool = False,
                   limit: int = 300) -> list[dict]:
-        """Incidents newest first, each with its placed calls."""
+        """Incidents newest first, each with its placed calls (two queries, read together)."""
+        with self._lock:
+            incidents = self._incident_rows(since, until, hidden, limit)
+            calls = self._incident_calls([incident["id"] for incident in incidents])
+        for incident in incidents:
+            incident["calls"] = calls.get(incident["id"], [])
+        return incidents
+
+    def incident_rows(self, since: int | None = None, until: int | None = None, hidden: bool = False,
+                      limit: int = 300) -> list[dict]:
+        """incidents() without their calls: one query."""
+        with self._lock:
+            return self._incident_rows(since, until, hidden, limit)
+
+    def incident_calls(self, incident_ids) -> dict[int, list[dict]]:
+        """incidents()' calls of these incidents, by incident id."""
+        with self._lock:
+            return self._incident_calls(incident_ids)
+
+    def _incident_rows(self, since, until, hidden, limit) -> list[dict]:
         where, params = [], []
         if since is not None:
             where.append("last_time >= ?")
@@ -762,17 +816,40 @@ class Database:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY last_time DESC LIMIT ?"
         params.append(max(1, min(limit, 2000)))
+        return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
+
+    def _incident_calls(self, incident_ids) -> dict[int, list[dict]]:
+        """With the lock held: each incident's placed calls, oldest first, in one query per 500 incidents (it
+        was one per incident). A call placed twice (an address and a cross street) is in it twice, in the
+        order it was placed, as before."""
+        found: dict[int, list[dict]] = {}
+        ids = sorted(set(incident_ids))
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            rows = self._conn.execute(
+                "SELECT p.incident_id AS _incident, p.kind, p.heard, p.label, p.lat, p.lon, p.precision, c.id, "
+                "c.call_time, c.talkgroup, c.talkgroup_label, c.talkgroup_group, c.talker_alias, c.source, "
+                "c.speaker, c.speaker_kind, c.speaker_how, c.transcript, c.duration_s "
+                "FROM call_places p JOIN calls c ON c.id = p.call_id "
+                f"WHERE p.incident_id IN ({', '.join('?' for _ in chunk)}) "
+                "ORDER BY p.incident_id, c.call_time, p.id", chunk).fetchall()
+            for row in rows:
+                call = dict(row)
+                found.setdefault(call.pop("_incident"), []).append(call)
+        return found
+
+    def incidents_of_calls(self, call_ids) -> dict[int, int]:
+        """incident_of_call for many calls at once: call id -> its incident, for the calls on one."""
+        found: dict[int, int] = {}
+        ids = sorted(set(call_ids))
         with self._lock:
-            incidents = [dict(row) for row in self._conn.execute(sql, params).fetchall()]
-            for incident in incidents:
-                rows = self._conn.execute(
-                    "SELECT p.kind, p.heard, p.label, p.lat, p.lon, p.precision, c.id, c.call_time, c.talkgroup, "
-                    "c.talkgroup_label, c.talkgroup_group, c.talker_alias, c.source, c.speaker, c.speaker_kind, c.speaker_how, "
-                    "c.transcript, c.duration_s "
-                    "FROM call_places p JOIN calls c ON c.id = p.call_id WHERE p.incident_id = ? "
-                    "ORDER BY c.call_time", (incident["id"],)).fetchall()
-                incident["calls"] = [dict(row) for row in rows]
-        return incidents
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                for row in self._conn.execute(
+                        "SELECT call_id, incident_id FROM call_places WHERE incident_id IS NOT NULL "
+                        f"AND call_id IN ({', '.join('?' for _ in chunk)}) ORDER BY id", chunk):
+                    found.setdefault(row[0], row[1])
+        return found
 
     def get_incident(self, incident_id: int) -> dict | None:
         with self._lock:

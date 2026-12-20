@@ -112,6 +112,10 @@ behind another tab of the app, the call log, map, aviation, units and history pa
 calls, and catch up once as soon as they are shown again. Sound keeps playing: a call you started, and the
 Listen stream (with the call it is playing on the lock screen), go on while the page is hidden.
 
+When nothing new has come in, a page that asks again gets the answer it had last time straight away, so open
+pages and phones no longer keep the call log busy. Anything new (a call, a fix, a change on the map, an
+edited codes.csv or places.csv) is in the next refresh, as before.
+
 ## Using whisper.cpp instead
 
 1. Download a Windows release of whisper.cpp (the CUDA or Vulkan build) and a model such as
@@ -121,7 +125,9 @@ Listen stream (with the call it is playing on the lock screen), go on while the 
 
 ## Where things are stored
 
-* `data\calls.db`: the call log (SQLite, with full-text search on transcripts)
+* `data\calls.db`: the call log (SQLite, with full-text search on transcripts). It is saved in a faster
+  way that is safe if the transcriber crashes; only a Windows crash or power cut can lose the last few
+  seconds of saves (the file itself stays intact).
 * `data\calls\YYYY\MM\DD\`: one MP3 per call
 * Tone-out pages from SDRTrunk's two-tone paging decoder are kept in the same `calls.db`
 

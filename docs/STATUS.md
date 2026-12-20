@@ -82,6 +82,8 @@ running; so only signing in, `start-tray.bat` or `start-everything.bat` bring it
 
 ## Merged, not yet deployed
 
+- T26 (2026-12-19): the watchdog no longer takes Gradle or test runs of SDRTrunk's code for a second SDRTrunk
+  (it closed the live one three times on 2026-12-19). Needed before any Java work resumes.
 - T18 (2026-12-17): the watchdog starts a stopped transcriber at once even if it finished a call just before
   (on 2026-12-17 21:41 it waited, and SDRTrunk's aviation mute clicks failed meanwhile).
 - T17 (2026-12-17): every update ends with the tray icon running, and everything starts once, with windows or not

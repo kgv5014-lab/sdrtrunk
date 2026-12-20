@@ -73,6 +73,15 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   the Performance settings page also goes back to the Java loop (after SDRTrunk restarts), along with every other
   vector operation.
   The benchmark: `.\gradlew.bat channelizerFilterBenchmark` (report in `build\channelizer-filter-benchmark.txt`).
+* SDRTrunk Plus: Rdio Scanner uploads try twice. When the connection drops before the server answers (the log said
+  `API file upload fail IOException HTTP/1.1 header parser received no bytes`, 30 to 70 calls a day to the
+  transcriber), SDRTrunk sends the call once more on a new connection. Only if that fails too is it an error (it
+  counts in the stream's errors, and the Streaming tab shows the detail `Upload failed ..., also when sent again`).
+  A call that got through on the second try shows **Sent** with the detail `Sent again on a new connection`, and the
+  log has a line
+  `API upload sent again on a new connection`. A real answer from the server (any HTTP error) is never sent again.
+  The second try carries an `X-Upload-Retry` header so the transcriber never logs a call twice; other Rdio Scanner
+  servers ignore it.
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

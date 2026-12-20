@@ -107,6 +107,14 @@ the updater says so in yellow: double-click **start-tray.bat** in the transcribe
 Calls appear on <http://localhost:3000> a moment after they end. The page refreshes every five seconds,
 searches transcripts, and filters by talkgroup or radio ID.
 
+No call is lost between SDRTrunk and the transcriber when a connection closes at the wrong moment. The web server
+keeps an idle connection open 75 seconds, longer than SDRTrunk keeps it (30 seconds), so SDRTrunk always closes it
+first. (Before, the server closed it after 5 seconds, and a call sent just then was lost: 30 to 70 a day, shown in
+SDRTrunk's log as `header parser received no bytes`.) And SDRTrunk sends a call once more on a new connection if
+a connection still drops before the transcriber answers; if the first copy did arrive, the transcriber answers
+the second as imported and logs the call only once (`transcriber.log`: `Call N came again from SDRTrunk (TG ...);
+kept the first copy`). The web server no longer prints a line for every request in its window.
+
 The pages refresh only while you can see them. In a browser tab in the background, on a locked phone, or
 behind another tab of the app, the call log, map, aviation, units and history pages stop asking for new
 calls, and catch up once as soon as they are shown again. Sound keeps playing: a call you started, and the

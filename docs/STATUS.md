@@ -100,6 +100,12 @@ Left over: Gradle's daemon from the updater's build, elevated, about 450 MB, unt
 
 ## Merged, not yet deployed
 
+- T19 (2026-12-19): no call lost between SDRTrunk and the transcriber when an idle connection closes (10 to 70
+  calls a day were lost).
+- T23 (2026-12-19): SDRTrunk keeps a diagnostics folder next to its logs (GC log, flight recording, crash reports);
+  its log leaves out debug lines.
+- T24 (2026-12-19): SDRTrunk's Mute Aviation Audio says so when the transcriber can't take the click.
+- T25 (2026-12-19): about 77 MB/s less throwaway memory on the RTL path into the channelizer.
 - T22 (2026-12-19): the overnight second look is back (off until `[second_look] enabled = true`): unsure calls get
   another careful try at night with hints from the calls around them; Undo on the call log. Every live careful retry
   now keeps both versions.
@@ -123,10 +129,11 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master cbeeb000: + T22, T29, 2026-12-19, live system running, BelowNormal): 929 tests, 929
-  passed, 0 failed, 59 s. Before: + T22b: 877 passed in 57 s. Before: master + T18 (2026-12-17): 810 passed in 1011 s (PC busy). Before: master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
+- **Transcriber** (master a63c1ce5, 2026-12-19, live system running, BelowNormal): 936 tests, 936 passed, 0
+  failed, 60 s. Before: cbeeb000 (+ T22, T29): 929; + T22b: 877; master + T18 (2026-12-17): 810 in 1011 s (PC busy);
+  master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
-- **Java** (master + T16, 8bc30732, 2026-12-17, SDRTrunk not running, BelowNormal): `gradlew.bat test --no-daemon
-  --max-workers=3`: 1862 tests in 353 classes, 0 failed, 20 skipped, 5 min 15 s including compiling. Before: S1
-  (b7e81957, 2026-12-16) 1845 tests in 351 classes, 0 failed, 20 skipped, 21.5 minutes.
+- **Java** (master a63c1ce5: + T19, T23, T24, T25, 2026-12-19, live system running, BelowNormal): `gradlew.bat test
+  --no-daemon --max-workers=3`: 1892 tests in 358 classes, 0 failed, 20 skipped, 6.8 minutes; the watchdog logged
+  nothing during the run (T26). Before: master + T16 (2026-12-17): 1862 tests, 0 failed, 20 skipped.

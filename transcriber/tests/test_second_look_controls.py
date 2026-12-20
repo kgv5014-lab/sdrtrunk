@@ -20,7 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import LIVE_PORTS
-from sdrtrunk_transcriber import live, share
+from sdrtrunk_transcriber import live, second_look, share
 from sdrtrunk_transcriber.config import Config, load_config
 from sdrtrunk_transcriber.second_look import SWITCH_FILE, Refused, SecondLook, clock_time
 from sdrtrunk_transcriber.selfcheck import UNSURE
@@ -86,6 +86,87 @@ def test_on_off_is_kept_over_config_and_survives_a_new_second_look(setup):
     assert SecondLook(config, db, worker).switched() == (True, "config")
     (config.data_path / SWITCH_FILE).write_text("not json", encoding="utf-8")
     assert SecondLook(config, db, worker).switched() == (True, "config")
+
+
+def test_reads_and_changes_of_the_switch_never_collide(setup):
+    """The loop and the page read the switch file while a click changes it. On Windows a file open for
+    reading can't be replaced, and one being replaced can't be opened: neither may fail, and a read never
+    falls back to config.toml meanwhile."""
+    config, db, worker, backend, call_id = setup
+    look = SecondLook(config, db, worker)
+    look.set_on(True)
+    errors, reads, done = [], [], threading.Event()
+
+    def reader():
+        try:
+            while not done.is_set():
+                reads.append(look.switched())
+                look.paused_until()
+        except Exception as e:      # noqa: BLE001 - reported below
+            errors.append(e)
+
+    readers = [threading.Thread(target=reader) for _ in range(2)]
+    for t in readers:
+        t.start()
+    try:
+        for i in range(400):
+            look._write_switch(on=True, paused_until=None if i % 2 else int(time.time()) + 3600)
+    except Exception as e:          # noqa: BLE001
+        errors.append(e)
+    finally:
+        done.set()
+        for t in readers:
+            t.join()
+    assert not errors
+    assert reads and set(reads) == {(True, "override")}
+
+
+def test_a_switch_file_held_by_another_program(setup, monkeypatch, caplog):
+    """Another program holding the file (a virus scanner): reads go by what it said before, with one warning;
+    a change it keeps refusing is a Refused (a 409 with words), not an error. A file that is not JSON warns
+    again each time it turns bad, not only the first time."""
+    config, db, worker, backend, call_id = setup
+    monkeypatch.setattr(second_look, "SWITCH_RETRY_S", 0)
+    look = SecondLook(config, db, worker)
+    look.set_on(True)
+    path = config.data_path / SWITCH_FILE
+    real_read, real_replace = Path.read_text, Path.replace
+    held = {"read": False, "replace": False}
+
+    def read_text(self, *a, **k):
+        if held["read"] and self == path:
+            raise PermissionError(13, "Access is denied")
+        return real_read(self, *a, **k)
+
+    def replace(self, target):
+        if held["replace"] and Path(target) == path:
+            raise PermissionError(13, "Access is denied")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "replace", replace)
+    caplog.set_level("WARNING", logger=second_look.log.name)
+
+    held["read"] = True
+    assert look.switched() == (True, "override") and look.switched() == (True, "override")
+    assert sum("can't be opened just now" in r.getMessage() for r in caplog.records) == 1
+    held["read"] = False
+
+    held["replace"] = True
+    with pytest.raises(Refused, match="Couldn't save"):
+        look.set_on(False)
+    held["replace"] = False
+    assert look.switched() == (True, "override")
+    look.set_on(False)
+    assert look.switched() == (False, "override")
+
+    caplog.clear()
+    path.write_text("not json", encoding="utf-8")
+    assert look.switched() == (False, "config")
+    look.set_on(True)
+    path.write_text("[1, 2]", encoding="utf-8")
+    assert look.switched() == (False, "config")
+    assert sum("can't be read" in r.getMessage() for r in caplog.records) == 2
 
 
 def test_config_toml_is_never_rewritten(tmp_path):
@@ -323,7 +404,7 @@ def test_clock_time():
 
 # ---- the transcriber's addresses
 
-def test_controls_on_the_running_transcriber(tmp_path):
+def test_controls_on_the_running_transcriber(tmp_path, monkeypatch):
     """Each control works on the running transcriber, Run now wakes its loop, and on/off holds after a restart."""
     config = server_config(tmp_path, enabled=False)
     config.second_look.quiet_seconds = 0
@@ -369,6 +450,20 @@ def test_controls_on_the_running_transcriber(tmp_path):
         assert client.get("/api/second-look/on").status_code in (404, 405)
     # A restart keeps the switch.
     with TestClient(create_app(config, backend_factory=lambda _c: Hindsight())) as client:
+        status = client.get("/api/second-look").json()
+        assert (status["on"], status["why"]) == (False, "override")
+        # A switch file another program keeps open: a short answer (409) for the tray and the page, not an error.
+        monkeypatch.setattr(second_look, "SWITCH_RETRY_S", 0)
+        real_replace = Path.replace
+
+        def held(self, target):
+            if Path(target).name == SWITCH_FILE:
+                raise PermissionError(13, "Access is denied")
+            return real_replace(self, target)
+
+        monkeypatch.setattr(Path, "replace", held)
+        refused = client.post("/api/second-look/on")
+        assert refused.status_code == 409 and refused.json()["detail"].startswith("Couldn't save")
         status = client.get("/api/second-look").json()
         assert (status["on"], status["why"]) == (False, "override")
 

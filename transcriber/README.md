@@ -880,7 +880,9 @@ updates every few seconds; friends on the share link never see it or reach it).
 
 On, Off and the pause are kept in `data\second-look.json`, so they stay after a restart or an update, and
 **they win over `enabled` in config.toml** (which is never changed). To go back to what config.toml says,
-delete `data\second-look.json` (the tray then shows "(config.toml)" again).
+delete `data\second-look.json` (the tray then shows "(config.toml)" again). If another program (a virus
+scanner, an editor) has that file open, a click may answer "Couldn't save second-look.json just now": click
+again in a moment.
 
 To see what it would do without changing anything, double-click **second-look.bat** (the 20 newest unsure
 calls; `second-look.bat 50` for 50). It opens a report in your browser. The transcriber can keep running,

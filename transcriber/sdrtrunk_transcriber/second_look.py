@@ -58,6 +58,10 @@ WAIT_S = 5
 # In the data folder: the on/off switch and the pause set from the tray or the call log. Wins over
 # [second_look] enabled; delete it to go back to config.toml.
 SWITCH_FILE = "second-look.json"
+# Another program (a virus scanner, an editor) may hold the switch file open for a moment, and Windows then
+# refuses to open or replace it: try this many times, this far apart.
+SWITCH_TRIES = 5
+SWITCH_RETRY_S = 0.05
 # How long to leave Ollama alone after it failed.
 OLLAMA_RETRY_S = 300
 # Columns put back by Undo. first_transcript is never changed by the second look (it is the live retry's).
@@ -251,8 +255,12 @@ class SecondLook:
         self._thread = threading.Thread(target=self._run, name="second-look", daemon=True)
         # What the controls (web requests) and the loop both change.
         self._lock = threading.Lock()
-        # One change of the switch file at a time (requests run on several threads).
-        self._switch_lock = threading.Lock()
+        # One read or change of the switch file at a time (the loop and requests run on several threads). On
+        # Windows a file open for reading can't be replaced, and one being replaced can't be opened, so the
+        # reads hold it too. Reentrant: a change reads the file first.
+        self._switch_lock = threading.RLock()
+        # What the switch file said at the last read that worked: used while another program holds it.
+        self._last_switch: dict = {}
         # The night the counts are for (hours after midnight belong to the evening before), and its counts:
         # max_calls is for the night, passes started with Run now included.
         self._night = None
@@ -260,6 +268,7 @@ class SecondLook:
         self._changed_tonight = 0
         self._said_unusable = False
         self._said_bad_switch = False
+        self._said_busy_switch = False
         self._in_window = False     # the last turn of the loop was inside the night hours
         self._by_hand = False       # a pass started with Run now is going on
         self._looking = False       # the loop's look is in hand: Off and Pause stop it before its next try
@@ -270,32 +279,72 @@ class SecondLook:
     # On/off and pause (data/second-look.json).
 
     def _read_switch(self) -> dict:
-        try:
-            found = json.loads(self.switch_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError):
-            found = None
-        if not isinstance(found, dict):
-            if not self._said_bad_switch:
-                self._said_bad_switch = True
-                log.warning("Second look: %s can't be read; config.toml decides", self.switch_path)
-            return {}
-        return found
+        """The switch file's keys; {} without it. While another program holds it open, what it said last time;
+        when it is not JSON, {} (config.toml decides) and one warning until it can be read again."""
+        with self._switch_lock:
+            text = None
+            for attempt in range(SWITCH_TRIES):
+                try:
+                    text = self.switch_path.read_text(encoding="utf-8")
+                    break
+                except FileNotFoundError:
+                    self._last_switch = {}
+                    self._said_bad_switch = False
+                    return {}
+                except OSError:
+                    if attempt + 1 < SWITCH_TRIES:
+                        time.sleep(SWITCH_RETRY_S)
+            if text is None:
+                if not self._said_busy_switch:
+                    self._said_busy_switch = True
+                    log.warning("Second look: %s can't be opened just now; going by what it said before",
+                                self.switch_path)
+                return dict(self._last_switch)
+            self._said_busy_switch = False
+            try:
+                found = json.loads(text)
+            except ValueError:
+                found = None
+            if not isinstance(found, dict):
+                if not self._said_bad_switch:
+                    self._said_bad_switch = True
+                    log.warning("Second look: %s can't be read; config.toml decides", self.switch_path)
+                return {}
+            self._said_bad_switch = False
+            self._last_switch = found
+            return dict(found)
 
     def _write_switch(self, **changes):
-        """Sets or (with None) removes keys of the switch file. A file with nothing left in it is removed."""
+        """Sets or (with None) removes keys of the switch file. A file with nothing left in it is removed.
+        Raises Refused when the file can't be changed (another program holding it for longer)."""
         with self._switch_lock:
             switch = {k: v for k, v in {**self._read_switch(), **changes}.items() if v is not None and k != "note"}
-            if not switch:
-                self.switch_path.unlink(missing_ok=True)
-                return
-            switch["note"] = ("Set from the tray icon or the call log. It wins over [second_look] enabled in "
-                              "config.toml; delete this file to go back to config.toml.")
-            self.switch_path.parent.mkdir(parents=True, exist_ok=True)
+            if switch:
+                switch["note"] = ("Set from the tray icon or the call log. It wins over [second_look] enabled in "
+                                  "config.toml; delete this file to go back to config.toml.")
             part = self.switch_path.with_name(self.switch_path.name + ".part")
-            part.write_text(json.dumps(switch, indent=1) + "\n", encoding="utf-8")
-            part.replace(self.switch_path)
+            for attempt in range(SWITCH_TRIES):
+                try:
+                    if not switch:
+                        self.switch_path.unlink(missing_ok=True)
+                    else:
+                        self.switch_path.parent.mkdir(parents=True, exist_ok=True)
+                        part.write_text(json.dumps(switch, indent=1) + "\n", encoding="utf-8")
+                        part.replace(self.switch_path)
+                    self._last_switch = switch
+                    self._said_bad_switch = False
+                    return
+                except OSError as e:
+                    if attempt + 1 < SWITCH_TRIES:
+                        time.sleep(SWITCH_RETRY_S)
+                        continue
+                    log.warning("Second look: can't change %s: %s", self.switch_path, e)
+                    try:
+                        part.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise Refused(f"Couldn't save {self.switch_path.name} in the data folder just now (another "
+                                  "program may have it open). Try again.") from e
 
     def switched(self) -> tuple[bool, str]:
         """Whether it is on, and who said so: "override" (the switch file) or "config" ([second_look] enabled)."""

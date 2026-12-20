@@ -28,6 +28,11 @@ STARTUP_FAILURE_EXIT = 3
 PORT_TAKEN_ERRORS = {errno.EADDRINUSE, 10048}
 # Connections that may wait for the web server while it starts (uvicorn's own default).
 BACKLOG = 2048
+# How long an idle connection stays open. SDRTrunk's uploader (Java's HttpClient) keeps an idle connection for 30 s
+# and reuses it for the next call; with uvicorn's default of 5 s the server closed it first, and a call sent just
+# as it closed was lost ("header parser received no bytes" in SDRTrunk's log, 30 to 70 a day). Longer than the
+# client's 30 s, the client always closes first, so that can't happen.
+KEEP_ALIVE_SECONDS = 75
 
 
 def add_nvidia_dll_dirs():
@@ -96,8 +101,10 @@ def main():
     if config.listen.enabled and config.listen.public_port:
         from .live import start_public
         start_public(app, config.data_path, config.listen.public_port)
+    # No access log: a line per request (every call upload and every web page poll) that went to the window only.
     server = uvicorn.Server(uvicorn.Config(app, host=config.server.host, port=config.server.port,
-                                           log_level="info"))
+                                           log_level="info", access_log=False,
+                                           timeout_keep_alive=KEEP_ALIVE_SECONDS))
     try:
         server.run(sockets=sockets)
     except KeyboardInterrupt:

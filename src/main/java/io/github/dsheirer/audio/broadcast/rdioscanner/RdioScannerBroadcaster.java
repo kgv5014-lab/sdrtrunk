@@ -74,11 +74,7 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
     private static final String MULTIPART_FORM_DATA = MULTIPART_TYPE + "/" + DEFAULT_SUBTYPE;
     private Queue<AudioRecording> mAudioRecordingQueue = new LinkedTransferQueue<>();
     private ScheduledFuture<?> mAudioRecordingProcessorFuture;
-    private HttpClient mHttpClient = HttpClient.newBuilder()
-        .version(HttpClient.Version.HTTP_2)
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .connectTimeout(Duration.ofSeconds(20))
-        .build();
+    private HttpClient mHttpClient = newHttpClient();
     private long mLastConnectionAttempt;
     private long mConnectionAttemptInterval = 5000; //Every 5 seconds
     private AliasModel mAliasModel;
@@ -93,6 +89,19 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
     {
         super(config);
         mAliasModel = aliasModel;
+    }
+
+    /**
+     * Creates the HTTP client for call uploads (also used, one per retry, to send an upload again on a new
+     * connection).
+     */
+    static HttpClient newHttpClient()
+    {
+        return HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_2)
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(Duration.ofSeconds(20))
+            .build();
     }
 
     /**
@@ -337,24 +346,24 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
                             .POST(bodyBuilder.build())
                             .build();
 
-                        mHttpClient.sendAsync(fileRequest, HttpResponse.BodyHandlers.ofString())
-                            .whenComplete((fileResponse, throwable1) -> {
-                                if(throwable1 != null || fileResponse.statusCode() != 200)
+                        //A try that fails before any answer (a kept-alive connection the server had just closed)
+                        //is sent once more on a new connection; only when that fails too is it an error.
+                        UploadRetry.send(mHttpClient, RdioScannerBroadcaster::newHttpClient, fileRequest)
+                            .whenComplete((outcome, unexpected) -> {
+                                HttpResponse<String> fileResponse = outcome != null ? outcome.response() : null;
+                                Throwable throwable1 = outcome != null ? outcome.error() : unexpected;
+                                String retried = outcome != null && outcome.retried() ?
+                                    " (first try: " + describe(null, outcome.firstError()) + ")" : "";
+
+                                if(throwable1 != null || fileResponse == null || fileResponse.statusCode() != 200)
                                 {
                                     audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.ERROR,
-                                        "Upload failed: " + describe(fileResponse, throwable1));
-                                    if(throwable1 instanceof IOException || throwable1 instanceof CompletionException)
-                                    {
-                                        //We get socket reset exceptions occasionally when the remote server doesn't
-                                        //fully read our request and immediately responds.
-                                        setBroadcastState(BroadcastState.TEMPORARY_BROADCAST_ERROR);
-                                        mLog.error(getBroadcastConfiguration().getServiceName() + " API file upload fail " + describe(fileResponse, throwable1));
-                                    }
-                                    else
-                                    {
-                                        setBroadcastState(BroadcastState.TEMPORARY_BROADCAST_ERROR);
-                                        mLog.error(getBroadcastConfiguration().getServiceName() + " API file upload fail " + describe(fileResponse, throwable1));
-                                    }
+                                        "Upload failed: " + describe(fileResponse, throwable1) +
+                                            (retried.isEmpty() ? "" : ", also when sent again" + retried));
+                                    setBroadcastState(BroadcastState.TEMPORARY_BROADCAST_ERROR);
+                                    mLog.error(getBroadcastConfiguration().getServiceName() + " API file upload fail " +
+                                        describe(fileResponse, throwable1) +
+                                        (retried.isEmpty() ? "" : " - also when sent again" + retried));
 
                                     incrementErrorAudioCount();
                                     broadcast(new BroadcastEvent(RdioScannerBroadcaster.this,
@@ -364,9 +373,16 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
                                 {
                                     String fileResponseString = fileResponse.body();
 
+                                    if(!retried.isEmpty())
+                                    {
+                                        mLog.info(getBroadcastConfiguration().getServiceName() + " API upload sent " +
+                                            "again on a new connection" + retried + ": " + describe(fileResponse, null));
+                                    }
+
                                     if(fileResponseString.contains("Call imported successfully."))
                                     {
-                                        audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.SENT, null);
+                                        audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.SENT,
+                                            retried.isEmpty() ? null : "Sent again on a new connection" + retried);
                                         incrementStreamedAudioCount();
                                         broadcast(new BroadcastEvent(RdioScannerBroadcaster.this,
                                             BroadcastEvent.Event.BROADCASTER_STREAMED_COUNT_CHANGE)); 

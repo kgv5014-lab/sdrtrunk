@@ -34,6 +34,7 @@ import io.github.dsheirer.gui.theme.ThemeManager;
 import io.github.dsheirer.health.HealthRegistry;
 import io.github.dsheirer.icon.IconModel;
 import io.github.dsheirer.log.ApplicationLog;
+import io.github.dsheirer.log.JvmDiagnostics;
 import io.github.dsheirer.map.MapService;
 import io.github.dsheirer.module.log.EventLogManager;
 import io.github.dsheirer.monitor.DiagnosticMonitor;
@@ -122,6 +123,10 @@ public class SDRTrunk implements Listener<TunerEvent>
 
         mApplicationLog = new ApplicationLog(mSettings);
         mApplicationLog.start();
+
+        //SDRTrunk Plus: GC log, flight recording and Java crash reports in the application folder's diagnostics
+        //folder (background thread; -Dsdrtrunk.diagnostics=off turns the GC log and the recording off)
+        JvmDiagnostics.startInBackground(mSettings.getDirectorySettings().getDirectoryApplicationRoot());
 
         Map<String,List<String>> duplicateLibraries = DuplicateLibraryDetector.findDuplicates();
 

@@ -48,6 +48,10 @@ public class ApplicationLog
 
     private static final String APPLICATION_LOG_FILENAME = "sdrtrunk_app.log";
     private static final int APPLICATION_LOG_MAX_HISTORY = 10;
+    /**
+     * Level of the root logger once application logging starts.
+     */
+    public static final Level ROOT_LOG_LEVEL = Level.INFO;
 
     private Settings mSettings;
     private RollingFileAppender mRollingFileAppender;
@@ -125,8 +129,10 @@ public class ApplicationLog
             mRollingFileAppender.setRollingPolicy(rollingPolicy);
             mRollingFileAppender.start();
 
+            //SDRTrunk Plus: INFO, not ALL, so debug and trace messages are not built and passed to the appenders only
+            //to be dropped (or written).  Loggers that logback.xml sets to DEBUG keep writing their debug lines.
             Logger logger = loggerContext.getLogger(Logger.ROOT_LOGGER_NAME);
-            ((ch.qos.logback.classic.Logger)logger).setLevel(Level.ALL);
+            ((ch.qos.logback.classic.Logger)logger).setLevel(ROOT_LOG_LEVEL);
             ((ch.qos.logback.classic.Logger)logger).addAppender(mRollingFileAppender);
 
 //            StatusPrinter.print(loggerContext);

@@ -55,6 +55,15 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
 * SDRTrunk Plus: one-click update. `update-sdrtrunk-plus.bat` builds SDRTrunk and installs the new transcriber
   files (see [Updating SDRTrunk and the transcriber](transcriber/README.md#updating-sdrtrunk-and-the-transcriber)).
   It ends with everything started again once (when boot-on.bat is in use) and the tray icon (the dot by the clock) running.
+* SDRTrunk Plus: View > Mute Aviation Audio. Turns the transcriber's Mute aviation switch on or off from the SDRTrunk
+  window (the same switch as the Listen page's button; see the transcriber manual). The check mark always shows what
+  plays on this PC. If the transcriber doesn't take the click, a short message says why (for example "the
+  transcriber is not running") and the check mark goes back. While the transcriber can't be reached, the menu item
+  says so: "Mute Aviation Audio (transcriber not running)", "(transcriber not answering)", "(transcriber still
+  starting)" (it is running but not ready yet: wait a few seconds) or "(transcriber answered with an error)". A
+  failed mute changes nothing: start the transcriber and click again. A failed unmute plays aviation audio on this
+  PC anyway, so it is never stuck muted while the transcriber is down; when the transcriber is back, its switch is
+  used again (if it is still on there, aviation audio is muted again).
 * SDRTrunk Plus: faster channelizer. The channelizer (the step that splits each tuner's signal into channels) now
   does its main sum with the CPU's wide vector instructions (the Java Vector API) instead of the plain Java loop, on
   any CPU with 256-bit vectors (AVX2) or wider. It gives exactly the same output, bit for bit, and uses less CPU. Measured on
@@ -74,7 +83,7 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   vector operation.
   The benchmark: `.\gradlew.bat channelizerFilterBenchmark` (report in `build\channelizer-filter-benchmark.txt`).
 * SDRTrunk Plus: Rdio Scanner uploads try twice. When the connection drops before the server answers (the log said
-  `API file upload fail IOException HTTP/1.1 header parser received no bytes`, 30 to 70 calls a day to the
+  `API file upload fail IOException HTTP/1.1 header parser received no bytes`, 10 to 70 calls a day to the
   transcriber), SDRTrunk sends the call once more on a new connection. Only if that fails too is it an error (it
   counts in the stream's errors, and the Streaming tab shows the detail `Upload failed ..., also when sent again`).
   A call that got through on the second try shows **Sent** with the detail `Sent again on a new connection`, and the
@@ -82,6 +91,22 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   `API upload sent again on a new connection`. A real answer from the server (any HTTP error) is never sent again.
   The second try carries an `X-Upload-Retry` header so the transcriber never logs a call twice; other Rdio Scanner
   servers ignore it.
+* SDRTrunk Plus: diagnostics, to find out what causes sample drops and stops. SDRTrunk keeps a `diagnostics` folder
+  next to its `logs` folder (in the folder that the `Application Root:` line at the start of `sdrtrunk_app.log`
+  names) with: `gc.log`, Java's memory
+  clean-up pauses (6 files of 20 MB at most); a flight recording to open in JDK Mission Control (the last 2 days, 500
+  MB at most, in the `jfr` folder while SDRTrunk runs, saved as `sdrtrunk-<date>-<time>.jfr` when it closes; the 2
+  newest from earlier runs are kept, so about 1.6 GB at most in all); and Java crash reports (`hs_err_pid*.log`,
+  moved there when SDRTrunk starts again after a crash). The recording costs about 1% of the CPU. To turn the GC log
+  and the recording off, set the `SDR_TRUNK_OPTS` variable (as described just above) to `-Dsdrtrunk.diagnostics=off`
+  (several settings go in the same variable, separated by a space) and restart. `sdrtrunk_app.log` now leaves out
+  debug lines, except the one-line vector calibration summary at each start; every other line stays as before.
+* SDRTrunk Plus: less memory churn with RTL-SDR dongles. Each block of samples from an RTL-SDR (or network) tuner
+  used to be turned into four new 64 KB arrays on its way into the channelizer, about 77 MB per second of throwaway
+  memory for four dongles at 2.4 MSPS, which made Java clean up its memory more often. Now each processing thread
+  reuses one array, so that step makes almost no throwaway memory (from about 262,000 bytes per block to under 200;
+  the one 64 KB copy of each block out of the USB driver stays as it was).
+  The audio and the decoded calls are exactly the same, bit for bit. Nothing to set up.
 
 ![sdrtrunk primary application window decoding a P25 trunked radio system](https://github.com/DSheirer/sdrtrunk/wiki/images/application_overview.png)
 **Figure 1:** sdrtrunk decoding a P25 Phase 1 simulcast trunked radio system

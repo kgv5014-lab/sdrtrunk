@@ -27,6 +27,7 @@ import logging
 import logging.handlers
 import ntpath
 import os
+import re
 import subprocess
 import sys
 import time
@@ -75,13 +76,32 @@ ALREADY_RUNNING_EXIT = 2
 # Makes SDRTrunk start with no window (its own built-in mode: playlist loaded, channels auto-started).
 HEADLESS_OPTS = "-Djava.awt.headless=true"
 
+# Which java programs are SDRTrunk. Only SDRTrunk itself runs its main class (or the java.exe in its own image
+# folder, sdr-trunk-...\bin). A java program that merely mentions SDRTrunk's code is not it: a Gradle build or
+# test run (its command line names io.github.dsheirer classes and test filters), or a tool started with
+# -Djava.util.prefs.PreferencesFactory=io.github.dsheirer.settings.MemoryPreferencesFactory. Counting those
+# made the watchdog close the live SDRTrunk as a "copy" (2026-12-19). Used in SDRTRUNK_QUERY and is_sdrtrunk();
+# Python's re and .NET's regex read these patterns the same way.
+SDRTRUNK_MAIN_CLASS = r"\sio\.github\.dsheirer\.gui\.SDRTrunk(\s|$)"
+SDRTRUNK_IMAGE_JAVA = r"\\sdr-trunk[^\\]*\\bin\\javaw?\.exe$"
+NOT_SDRTRUNK = r"org\.gradle|gradle-wrapper|GradleWorkerMain"
+
 # Lists running SDRTrunk java processes as "pid|responding|java.exe path".
 SDRTRUNK_QUERY = (
     "Get-CimInstance Win32_Process -Filter \"Name='java.exe' OR Name='javaw.exe'\" | "
-    "Where-Object { $_.CommandLine -like '*dsheirer*' -or $_.CommandLine -like '*sdr-trunk*' } | "
+    "Where-Object { $c = [string]$_.CommandLine; $e = [string]$_.ExecutablePath; "
+    "($c -match '" + SDRTRUNK_MAIN_CLASS + "' -or $e -match '" + SDRTRUNK_IMAGE_JAVA + "') "
+    "-and $c -notmatch '" + NOT_SDRTRUNK + "' } | "
     "ForEach-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "
     "if ($p) { '{0}|{1}|{2}' -f $_.ProcessId, $p.Responding, $_.ExecutablePath } }"
 )
+
+
+def is_sdrtrunk(command_line: str | None, executable: str | None) -> bool:
+    """SDRTRUNK_QUERY's test for one java program, case-insensitive like PowerShell's -match."""
+    c, e = command_line or "", executable or ""
+    return bool((re.search(SDRTRUNK_MAIN_CLASS, c, re.I) or re.search(SDRTRUNK_IMAGE_JAVA, e, re.I))
+                and not re.search(NOT_SDRTRUNK, c, re.I))
 
 # The transcriber's own Python processes (start-transcriber.bat runs "python -m sdrtrunk_transcriber"; the
 # watchdog, tray control and PC speakers are sdrtrunk_transcriber.<something> and don't match).

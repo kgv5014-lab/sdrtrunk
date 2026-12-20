@@ -2,9 +2,14 @@
 
 import hashlib
 import json
+import logging
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 from sdrtrunk_transcriber import alerts
@@ -18,6 +23,10 @@ BASE_URL = "https://desktop.tail1234.ts.net"
 
 
 class FakeSession:
+    """Takes every post and answers it the way Bark and ntfy.sh do when all is well."""
+    status_code = 200
+    text = '{"code":200,"message":"success","timestamp":1766200000}'
+
     def __init__(self):
         self.posts = []
         self.bark = []
@@ -29,8 +38,8 @@ class FakeSession:
             self.posts.append((url, headers))
         return self
 
-    def raise_for_status(self):
-        pass
+    def json(self):
+        return json.loads(self.text)
 
 
 @pytest.fixture
@@ -303,3 +312,170 @@ def test_a_zone_leaves_out_excluded_addresses(tmp_path):
     assert watch.check(call, {**near, "label": "4100 Main Street"}) is not None
     with pytest.raises(ValueError):
         read_zones([{"name": "Wilson", "lat": 40.6805, "lon": -75.24, "exclude": [4100]}])
+
+
+# ---- what Bark and ntfy.sh answered, in the log
+
+DEVICE_KEY = "InventedDeviceKey42"
+ENCRYPTION_KEY = "InventedEncryptionKey0123456789x"   # 32 characters, as Bark's AES256 wants
+
+
+class StandIn(BaseHTTPRequestHandler):
+    """Bark's server and ntfy.sh on 127.0.0.1: records each post and gives the answer the test set."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        self.server.posts.append((self.path, parse_qs(body)))
+        if self.server.delay:
+            time.sleep(self.server.delay)
+        answer = self.server.body.encode()
+        self.send_response(self.server.status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *args):
+        pass
+
+
+class StandInServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass            # the client gave up (a timeout test): nothing to answer
+
+
+@pytest.fixture
+def stand_in():
+    server = StandInServer(("127.0.0.1", 0), StandIn)
+    server.status, server.delay, server.posts = 200, 0, []
+    server.body = json.dumps({"code": 200, "message": "success", "timestamp": 1766200000})
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+class NoCallLog:
+    def add_alert(self, alert):
+        pass
+
+
+def alerter_for(tmp_path, address: str) -> alerts.Alerter:
+    """An Alerter sending to `address` for both Bark and the wake-up, with Bark's encryption on."""
+    config = make_config(tmp_path, bark_key=DEVICE_KEY, bark_encryption_key=ENCRYPTION_KEY,
+                         bark_server=address, wakeup_url=address)
+    session = requests.Session()
+    session.trust_env = False       # no proxy from the environment, even for 127.0.0.1
+    return alerts.Alerter(config, NoCallLog(), session=session)
+
+
+def send_one(alerter, caplog) -> tuple[str, list[logging.LogRecord]]:
+    with caplog.at_level(logging.INFO, logger="sdrtrunk_transcriber.alerts"):
+        alert = alerter.send("zone", "DRONE LAUNCH REQUESTED - MVA", "Route 22 & Freemansburg Avenue", priority=5)
+        alerter.flush()
+    alerter.stop()
+    records = [r for r in caplog.records if r.name == "sdrtrunk_transcriber.alerts"]
+    return alert["id"], records
+
+
+def assert_no_secret(records, *more):
+    topic_hash = alerts.wakeup_topic(BASE_URL, "sdrtrunk-alerts")
+    text = "\n".join(r.getMessage() for r in records)
+    for secret in (DEVICE_KEY, ENCRYPTION_KEY, topic_hash, "sdrtrunk-alerts", *more):
+        assert secret not in text
+
+
+@pytest.mark.allow_local_server
+def test_each_alert_logs_what_bark_and_ntfy_answered(tmp_path, stand_in, caplog):
+    address = f"http://127.0.0.1:{stand_in.server_port}"
+    alert_id, records = send_one(alerter_for(tmp_path, address), caplog)
+
+    # The wake-up first, then Bark, each with what it answered, both naming the alert.
+    [phone, wake, bark] = [r.getMessage() for r in records]
+    assert phone.startswith("Phone alert: DRONE LAUNCH REQUESTED - MVA: ") and f"[zone alert {alert_id}]" in phone
+    assert wake.startswith(f"Phone alerts: ntfy wake-up for zone alert {alert_id} sent via 127.0.0.1 (HTTP 200, ")
+    assert bark.startswith(f"Phone alerts: Bark took zone alert {alert_id} (code 200, ")
+    assert all(r.levelno == logging.INFO for r in records)
+    # The posts really went out, the Bark one encrypted, and nothing secret reached the log.
+    [(wake_path, _), (bark_path, form)] = stand_in.posts
+    assert bark_path == f"/{DEVICE_KEY}" and set(form) == {"ciphertext", "iv"}
+    assert_no_secret(records, form["ciphertext"][0])
+
+
+@pytest.mark.allow_local_server
+def test_a_watchdog_push_logs_bark_answer_too(stand_in, caplog):
+    settings = Config().alerts
+    settings.bark_key, settings.bark_server = DEVICE_KEY, f"http://127.0.0.1:{stand_in.server_port}"
+    session = requests.Session()
+    session.trust_env = False
+    with caplog.at_level(logging.INFO, logger="sdrtrunk_transcriber.alerts"):
+        assert alerts.bark_push(settings, "SDRTrunk restarted", "It froze.", session=session)
+    [line] = [r.getMessage() for r in caplog.records]
+    assert line.startswith("Phone alerts: Bark took push 'SDRTrunk restarted' (code 200, ")
+    assert_no_secret(caplog.records)
+
+
+@pytest.mark.allow_local_server
+@pytest.mark.parametrize("status,body,bark_says,wake_says", [
+    # Bark's server took the post but Apple or the device key didn't: HTTP 200, another code.
+    (200, {"code": 400, "message": f"failed to get device token: {DEVICE_KEY} not found"},
+     "did not take zone alert {id}: code 400, Bark says 'failed to get device token: *** not found'",
+     "ntfy wake-up for zone alert {id} sent via 127.0.0.1 (HTTP 200, "),
+    (200, "<html>Down for maintenance</html>",
+     "answered zone alert {id} with HTTP 200 but not the expected answer: '<html>Down for maintenance</html>'",
+     "ntfy wake-up for zone alert {id} sent via 127.0.0.1 (HTTP 200, "),
+    (500, {"code": 500, "message": "push failed: APNs said BadDeviceToken"},
+     "sending zone alert {id} to Bark at 127.0.0.1 failed (HTTP 500, Bark says 'push failed: APNs said "
+     "BadDeviceToken'",
+     "the iPhone wake-up ping for zone alert {id} via 127.0.0.1 failed (HTTP 500, "),
+])
+def test_bark_or_ntfy_not_taking_an_alert_is_a_warning(tmp_path, stand_in, caplog, status, body, bark_says,
+                                                        wake_says):
+    stand_in.status, stand_in.body = status, body if isinstance(body, str) else json.dumps(body)
+    alert_id, records = send_one(alerter_for(tmp_path, f"http://127.0.0.1:{stand_in.server_port}"), caplog)
+
+    [phone, wake, bark] = records
+    assert wake_says.format(id=alert_id) in wake.getMessage()
+    assert wake.levelno == (logging.INFO if status == 200 else logging.WARNING)
+    assert bark.levelno == logging.WARNING and bark.getMessage().startswith("Phone alerts: ")
+    assert bark_says.format(id=alert_id) in bark.getMessage()
+    assert_no_secret(records)
+
+
+@pytest.mark.allow_local_server
+def test_no_answer_at_all_is_a_warning(tmp_path, stand_in, caplog, monkeypatch):
+    monkeypatch.setattr(alerts, "TIMEOUT_S", 0.3)
+    stand_in.delay = 1.0
+    alert_id, records = send_one(alerter_for(tmp_path, f"http://127.0.0.1:{stand_in.server_port}"), caplog)
+
+    [phone, wake, bark] = records
+    assert wake.levelno == bark.levelno == logging.WARNING
+    assert wake.getMessage().startswith(f"Phone alerts: the iPhone wake-up ping for zone alert {alert_id} via "
+                                        "127.0.0.1 failed (ReadTimeout: ")
+    assert bark.getMessage().startswith(f"Phone alerts: sending zone alert {alert_id} to Bark at 127.0.0.1 failed "
+                                        "(ReadTimeout: ")
+    assert_no_secret(records)
+
+
+class UnreachableSession:
+    """What requests raises when nothing answers: the error names the whole address, key or topic included."""
+
+    def post(self, url, data=None, headers=None, timeout=None):
+        path = url.split("/", 3)[3]
+        raise requests.ConnectionError(f"HTTPSConnectionPool(host='api.day.app', port=443): Max retries exceeded "
+                                       f"with url: /{path} (Caused by NameResolutionError: {url})")
+
+
+def test_a_server_that_is_not_there_is_a_warning_without_the_key(tmp_path, caplog):
+    config = make_config(tmp_path, bark_key=DEVICE_KEY, bark_encryption_key=ENCRYPTION_KEY)
+    alert_id, records = send_one(alerts.Alerter(config, NoCallLog(), session=UnreachableSession()), caplog)
+
+    [phone, wake, bark] = records
+    assert wake.levelno == bark.levelno == logging.WARNING
+    assert f"zone alert {alert_id} via ntfy.sh failed (ConnectionError: " in wake.getMessage()
+    assert f"zone alert {alert_id} to Bark at api.day.app failed (ConnectionError: " in bark.getMessage()
+    assert "Max retries exceeded with url: /*** (Caused by NameResolutionError: api.day.app)" in bark.getMessage()
+    assert_no_secret(records)

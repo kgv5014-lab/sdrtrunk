@@ -586,6 +586,10 @@ Setting it up, once:
    same address, and enter the topic name `sdrtrunk-alerts`. Allow notifications when it asks.
 5. Double-click **send-test-alert.bat** on the PC. The phone should buzz within a few seconds.
 
+If an alert didn't reach the phone, look in `transcriber.log` for the lines starting with `Phone alerts:`: for
+every alert they say what ntfy.sh and Bark answered (or why sending failed), naming the alert like
+`zone alert Ab12Cd34Ef56`, the same name the `Phone alert:` line for it ends with.
+
 ### Watch zones
 
 A watch zone alerts for **any** call near a spot, whatever the call is about. Add one under `[alerts]`:

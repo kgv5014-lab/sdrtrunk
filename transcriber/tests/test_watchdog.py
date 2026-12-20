@@ -750,3 +750,51 @@ def test_port_listening_is_none_when_netstat_output_cannot_be_decoded(monkeypatc
         raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
     monkeypatch.setattr(watchdog.subprocess, "run", bad_run)
     assert watchdog.System().port_listening(3000) is None
+
+
+LIVE_SDRTRUNK = ('"E:\\SDR\\sdrtrunk\\build\\image\\sdr-trunk-windows-x86_64-v1.1.0-plus\\bin\\../bin/java.exe"  '
+                 '"--add-exports=javafx.base/com.sun.javafx.event=ALL-UNNAMED" --add-modules=jdk.incubator.vector '
+                 '-classpath "E:\\SDR\\sdrtrunk\\build\\image\\sdr-trunk-windows-x86_64-v1.1.0-plus\\bin\\../lib/*" '
+                 'io.github.dsheirer.gui.SDRTrunk ')
+IMAGE_JAVA = "E:\\SDR\\sdrtrunk\\build\\image\\sdr-trunk-windows-x86_64-v1.1.0-plus\\bin\\java.exe"
+JDK_JAVA = "C:\\Program Files\\BellSoft\\LibericaJDK-27-Full\\bin\\java.exe"
+
+
+def test_sdrtrunk_itself_is_recognised():
+    assert watchdog.is_sdrtrunk(LIVE_SDRTRUNK, IMAGE_JAVA)
+    # Started some other way, e.g. upstream's launcher with the system java: the main class tells.
+    assert watchdog.is_sdrtrunk('javaw -cp "C:\\sdrtrunk\\lib\\*" io.github.dsheirer.gui.SDRTrunk', JDK_JAVA)
+    # Command line unreadable (another user's or an elevated process): the image's java.exe still tells.
+    assert watchdog.is_sdrtrunk(None, IMAGE_JAVA)
+    assert watchdog.is_sdrtrunk("", IMAGE_JAVA)
+
+
+def test_short_tools_run_with_an_image_java_are_not_sdrtrunk():
+    """T26 review: a newly built image's java.exe running "java -version" is not a second SDRTrunk."""
+    assert not watchdog.is_sdrtrunk('"' + IMAGE_JAVA + '" -version', IMAGE_JAVA)
+    assert not watchdog.is_sdrtrunk("E:\\sdr-trunk-jdk\\bin\\java.exe --list-modules", "E:\\sdr-trunk-jdk\\bin\\java.exe")
+
+
+def test_java_programs_that_only_mention_sdrtrunk_are_not_copies_of_it():
+    """2026-12-19: Gradle test runs and probe programs were taken for SDRTrunk copies, and the watchdog
+    closed the live SDRTrunk three times."""
+    gradle_tests = ('"' + JDK_JAVA + '" -Djava.util.prefs.PreferencesFactory=io.github.dsheirer.settings.'
+                    'MemoryPreferencesFactory -Dorg.gradle.internal.worker.tmpdir=C:\\tmp\\work -cp '
+                    'C:\\gradle\\worker.jar worker.org.gradle.process.internal.worker.GradleWorkerMain '
+                    "'Gradle Test Executor 1'")
+    gradle_wrapper = ('"' + JDK_JAVA + '" "-Xmx64m" "-Dorg.gradle.appname=gradlew" -jar '
+                      '"E:\\wt\\gradle\\wrapper\\gradle-wrapper.jar" test --tests io.github.dsheirer.gui.SDRTrunk')
+    probe = ('"' + JDK_JAVA + '" -Djava.util.prefs.PreferencesFactory=io.github.dsheirer.settings.'
+             'MemoryPreferencesFactory -cp E:\\wt\\build\\classes io.github.dsheirer.audio.Probe')
+    worktree_path = '"' + JDK_JAVA + '" -cp E:\\wt\\sdr-trunk-test\\classes some.other.Main'
+    other_class = '"' + JDK_JAVA + '" -cp x io.github.dsheirer.gui.SDRTrunkLauncherTest'
+    for line in (gradle_tests, gradle_wrapper, probe, worktree_path, other_class):
+        assert not watchdog.is_sdrtrunk(line, JDK_JAVA), line
+    # Even the image's own java.exe, when a Gradle run uses it.
+    assert not watchdog.is_sdrtrunk(gradle_tests, IMAGE_JAVA)
+
+
+def test_the_powershell_query_uses_the_same_patterns():
+    for pattern in (watchdog.SDRTRUNK_MAIN_CLASS, watchdog.SDRTRUNK_IMAGE_JAVA, watchdog.NOT_SDRTRUNK):
+        assert "'" + pattern + "'" in watchdog.SDRTRUNK_QUERY
+    assert "dsheirer*" not in watchdog.SDRTRUNK_QUERY and "*sdr-trunk*" not in watchdog.SDRTRUNK_QUERY

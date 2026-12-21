@@ -389,6 +389,10 @@ class Database:
     def _migrate(self, fresh: bool = False):
         """Adds columns introduced after a call log was first created."""
         columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(calls)")}
+        if "upload_id" not in columns:
+            self._conn.execute("ALTER TABLE calls ADD COLUMN upload_id TEXT")
+        self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS calls_upload_id ON calls(upload_id) "
+                           "WHERE upload_id IS NOT NULL")
         if "transcript_raw" not in columns:
             self._conn.execute("ALTER TABLE calls ADD COLUMN transcript_raw TEXT")
         if "corrected_at" not in columns:
@@ -494,14 +498,18 @@ class Database:
             "SELECT DISTINCT incident_id FROM call_places WHERE call_id = ? AND incident_id IS NOT NULL",
             (call_id,))]
 
-    def insert_call(self, call: dict) -> int:
+    def insert_call(self, call: dict) -> int | None:
+        """Return None only when another attempt already stored this upload."""
         columns = ", ".join(CALL_FIELDS)
         marks = ", ".join("?" for _ in CALL_FIELDS)
-        with self._lock:
+        with self._lock, self._conn:
             cur = self._conn.execute(
-                f"INSERT INTO calls ({columns}) VALUES ({marks})",
-                [call.get(name) for name in CALL_FIELDS],
+                f"INSERT INTO calls ({columns}, upload_id) VALUES ({marks}, ?) "
+                "ON CONFLICT(upload_id) WHERE upload_id IS NOT NULL DO NOTHING",
+                [call.get(name) for name in CALL_FIELDS] + [call.get("upload_id")],
             )
+            if not cur.rowcount:
+                return None
             self._conn.commit()
             self._changed("calls", (cur.lastrowid,))
             return cur.lastrowid

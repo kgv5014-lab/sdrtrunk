@@ -82,22 +82,24 @@ MDC-1200, Morse code ID, POCSAG/FLEX pager and Tait 1200) run alongside NBFM cha
   the Performance settings page also goes back to the Java loop (after SDRTrunk restarts), along with every other
   vector operation.
   The benchmark: `.\gradlew.bat channelizerFilterBenchmark` (report in `build\channelizer-filter-benchmark.txt`).
-* SDRTrunk Plus: Rdio Scanner uploads try twice. When the connection drops before the server answers (the log said
+* SDRTrunk Plus: Rdio Scanner allows eight uploads at once and 30 seconds per attempt.
+  For recognized connection drops before the server answers (the log said
   `API file upload fail IOException HTTP/1.1 header parser received no bytes`, 10 to 70 calls a day to the
   transcriber), SDRTrunk sends the call once more on a new connection. Only if that fails too is it an error (it
   counts in the stream's errors, and the Streaming tab shows the detail `Upload failed ..., also when sent again`).
   A call that got through on the second try shows **Sent** with the detail `Sent again on a new connection`, and the
   log has a line
   `API upload sent again on a new connection`. A real answer from the server (any HTTP error) is never sent again.
-  The second try carries an `X-Upload-Retry` header so the transcriber never logs a call twice; other Rdio Scanner
-  servers ignore it.
+  Both attempts carry the same `X-Upload-Id`. The transcriber stores it with the call so either attempt can arrive
+  first, even across restarts. The second attempt also carries `X-Upload-Retry` for older receivers.
 * SDRTrunk Plus: diagnostics, to find out what causes sample drops and stops. SDRTrunk keeps a `diagnostics` folder
   next to its `logs` folder (in the folder that the `Application Root:` line at the start of `sdrtrunk_app.log`
   names) with: `gc.log`, Java's memory
   clean-up pauses (6 files of 20 MB at most); a flight recording to open in JDK Mission Control (500 MB at most,
   which on a busy 4-dongle PC is only the last 4 to 5 hours, about 13 MB every 7 minutes; it would keep up to 2 days
   if it grew more slowly; in the `jfr` folder while SDRTrunk runs, saved as `sdrtrunk-<date>-<time>.jfr` when it closes; the 2
-  newest from earlier runs are kept, so about 1.6 GB at most in all); and Java crash reports (`hs_err_pid*.log`,
+  newest managed recordings from earlier runs are kept). Cleanup preserves unmarked repositories and active
+  repositories. Java crash reports use the application prefix (`sdrtrunk-hs_err_pid*.log`,
   moved there when SDRTrunk starts again after a crash). The recording costs about 1% of the CPU. To turn the GC log
   and the recording off, set the `SDR_TRUNK_OPTS` variable (as described just above) to `-Dsdrtrunk.diagnostics=off`
   (several settings go in the same variable, separated by a space) and restart. `sdrtrunk_app.log` now leaves out

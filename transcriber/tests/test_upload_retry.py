@@ -130,8 +130,8 @@ def test_calls_older_than_ten_minutes_are_forgotten(make_client):
         post(client, body)
         seen = client.app.state.recent_uploads
         assert len(seen) == 1
-        for fingerprint, (noted, call_id) in list(seen.items()):
-            seen[fingerprint] = (noted - 601, call_id)           # as if it came 10 minutes ago
+        for fingerprint, (noted, call_id, retry) in list(seen.items()):
+            seen[fingerprint] = (noted - 601, call_id, retry)           # as if it came 10 minutes ago
         post(client, sdrtrunk_body({**CALL, "dateTime": "1792656900"}, make_mp3(1.0)))
         assert len(seen) == 1                                  # the old one dropped, only the new one kept
         post_again(client, body)                               # no longer known: logged
@@ -177,3 +177,33 @@ def test_web_server_outlasts_the_uploaders_idle_connections_and_has_no_access_lo
 
     assert seen["config"].timeout_keep_alive == entry.KEEP_ALIVE_SECONDS > JAVA_CLIENT_IDLE_SECONDS
     assert seen["config"].access_log is False
+
+
+def test_old_client_retry_before_original(make_client):
+    body = sdrtrunk_body(CALL, make_mp3(1.0))
+    with make_client() as client:
+        post_again(client, body)
+        post(client, body)
+        assert len(_calls(client)) == 1
+
+
+@pytest.mark.parametrize("retry_first", [False, True])
+def test_upload_id_survives_restart(make_client, retry_first, tmp_path):
+    from uuid import uuid4
+    body = sdrtrunk_body(CALL, make_mp3(1.0))
+    upload_id = str(uuid4())
+
+    def send(client, key, retry):
+        headers = {"Content-Type": f"multipart/form-data; boundary={BOUNDARY}", "X-Upload-Id": key}
+        if retry:
+            headers["X-Upload-Retry"] = "1"
+        assert client.post("/api/call-upload", content=body, headers=headers).status_code == 200
+
+    with make_client() as client:
+        send(client, upload_id, retry_first)
+        assert len(_calls(client)) == 1
+    with make_client() as client:
+        send(client, upload_id, not retry_first)
+        send(client, str(uuid4()), False)
+        assert len(_calls(client)) == 2
+        assert len(list(tmp_path.rglob("*.mp3"))) == 2

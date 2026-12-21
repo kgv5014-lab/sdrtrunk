@@ -134,6 +134,9 @@ public class AviationMute
     private static volatile Set<String> sMutedTalkgroups = Collections.emptySet();
     private static volatile boolean sMuted = false;
     private static volatile Reach sReach = Reach.OK;
+    // Guarded by AviationMute.class. Only accept a poll if it overlapped no local switch operation.
+    private static long sClickRevision;
+    private static int sPendingClicks;
     private static volatile long sLastFailureLog = 0;
     private static volatile ScheduledExecutorService sExecutor;
     private static final List<Runnable> sListeners = new CopyOnWriteArrayList<>();
@@ -337,21 +340,39 @@ public class AviationMute
      */
     static void refresh(String url)
     {
+        long revision;
+        synchronized(AviationMute.class)
+        {
+            if(sPendingClicks != 0)
+            {
+                return;
+            }
+            revision = sClickRevision;
+        }
+
         try
         {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(4)).GET().build();
             HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
 
-            if(response.statusCode() / 100 != 2 || !apply(response.body()))
+            synchronized(AviationMute.class)
             {
-                //An older transcriber, or one with [listen] turned off, answers 404; one starting up answers 503.
-                //The last answer is kept (none = not muted)
-                setReach(reachOf(response.statusCode()));
-                logFailure("transcriber at " + url + " answered " + response.statusCode());
-            }
-            else
-            {
-                setReach(Reach.OK);
+                if(revision != sClickRevision)
+                {
+                    return;
+                }
+
+                if(response.statusCode() / 100 != 2 || !apply(response.body()))
+                {
+                    //An older transcriber, or one with [listen] turned off, answers 404; one starting up answers 503.
+                    //The last answer is kept (none = not muted)
+                    setReach(reachOf(response.statusCode()));
+                    logFailure("transcriber at " + url + " answered " + response.statusCode());
+                }
+                else
+                {
+                    setReach(Reach.OK);
+                }
             }
         }
         catch(InterruptedException ie)
@@ -360,8 +381,14 @@ public class AviationMute
         }
         catch(Exception e)
         {
-            setReach(reachOf(e));
-            logFailure("couldn't reach the transcriber at " + url + " - " + e.getMessage());
+            synchronized(AviationMute.class)
+            {
+                if(revision == sClickRevision)
+                {
+                    setReach(reachOf(e));
+                    logFailure("couldn't reach the transcriber at " + url + " - " + e.getMessage());
+                }
+            }
         }
     }
 
@@ -373,6 +400,23 @@ public class AviationMute
      * listeners were told
      */
     public static CompletableFuture<SwitchResult> set(String pageUrl, boolean muted)
+    {
+        synchronized(AviationMute.class)
+        {
+            sClickRevision++;
+            sPendingClicks++;
+        }
+
+        // Return a copy so cancelling the caller's future cannot prevent polling from resuming.
+        return sendClick(pageUrl, muted).whenComplete((result, error) -> {
+            synchronized(AviationMute.class)
+            {
+                sPendingClicks--;
+            }
+        }).copy();
+    }
+
+    private static CompletableFuture<SwitchResult> sendClick(String pageUrl, boolean muted)
     {
         String url = muteUrl(pageUrl);
         HttpRequest request;

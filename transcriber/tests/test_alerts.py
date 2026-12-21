@@ -422,14 +422,13 @@ def test_a_watchdog_push_logs_bark_answer_too(stand_in, caplog):
 @pytest.mark.parametrize("status,body,bark_says,wake_says", [
     # Bark's server took the post but Apple or the device key didn't: HTTP 200, another code.
     (200, {"code": 400, "message": f"failed to get device token: {DEVICE_KEY} not found"},
-     "did not take zone alert {id}: code 400, Bark says 'failed to get device token: *** not found'",
+     "did not take zone alert {id}: code 400",
      "ntfy wake-up for zone alert {id} sent via 127.0.0.1 (HTTP 200, "),
     (200, "<html>Down for maintenance</html>",
-     "answered zone alert {id} with HTTP 200 but not the expected answer: '<html>Down for maintenance</html>'",
+     "answered zone alert {id} with HTTP 200 but not the expected answer",
      "ntfy wake-up for zone alert {id} sent via 127.0.0.1 (HTTP 200, "),
     (500, {"code": 500, "message": "push failed: APNs said BadDeviceToken"},
-     "sending zone alert {id} to Bark at 127.0.0.1 failed (HTTP 500, Bark says 'push failed: APNs said "
-     "BadDeviceToken'",
+     "sending zone alert {id} to Bark at 127.0.0.1 failed (HTTP 500, ",
      "the iPhone wake-up ping for zone alert {id} via 127.0.0.1 failed (HTTP 500, "),
 ])
 def test_bark_or_ntfy_not_taking_an_alert_is_a_warning(tmp_path, stand_in, caplog, status, body, bark_says,
@@ -454,9 +453,9 @@ def test_no_answer_at_all_is_a_warning(tmp_path, stand_in, caplog, monkeypatch):
     [phone, wake, bark] = records
     assert wake.levelno == bark.levelno == logging.WARNING
     assert wake.getMessage().startswith(f"Phone alerts: the iPhone wake-up ping for zone alert {alert_id} via "
-                                        "127.0.0.1 failed (ReadTimeout: ")
+                                        "127.0.0.1 failed (ReadTimeout)")
     assert bark.getMessage().startswith(f"Phone alerts: sending zone alert {alert_id} to Bark at 127.0.0.1 failed "
-                                        "(ReadTimeout: ")
+                                        "(ReadTimeout)")
     assert_no_secret(records)
 
 
@@ -475,7 +474,25 @@ def test_a_server_that_is_not_there_is_a_warning_without_the_key(tmp_path, caplo
 
     [phone, wake, bark] = records
     assert wake.levelno == bark.levelno == logging.WARNING
-    assert f"zone alert {alert_id} via ntfy.sh failed (ConnectionError: " in wake.getMessage()
-    assert f"zone alert {alert_id} to Bark at api.day.app failed (ConnectionError: " in bark.getMessage()
-    assert "Max retries exceeded with url: /*** (Caused by NameResolutionError: api.day.app)" in bark.getMessage()
+    assert f"zone alert {alert_id} via ntfy.sh failed (ConnectionError)" in wake.getMessage()
+    assert f"zone alert {alert_id} to Bark at api.day.app failed (ConnectionError)" in bark.getMessage()
+    assert "Max retries exceeded" not in bark.getMessage()
     assert_no_secret(records)
+
+
+def test_bad_provider_addresses_are_reported(tmp_path, caplog):
+    _, records = send_one(alerter_for(tmp_path, "https://[invalid"), caplog)
+    assert len(records) == 3
+    for record in records[1:]:
+        assert "invalid server failed (ValueError)" in record.getMessage()
+    assert_no_secret(records)
+
+
+@pytest.mark.allow_local_server
+@pytest.mark.parametrize("body", ["echo-secret", '{"code":"echo-secret"}',
+                                  '{"code":400,"message":"echo-secret"}'])
+def test_bark_replies_never_echo_payload(tmp_path, stand_in, caplog, body):
+    stand_in.status, stand_in.body = 200, body
+    _, records = send_one(alerter_for(tmp_path, f"http://127.0.0.1:{stand_in.server_port}"), caplog)
+    assert records[-1].levelno == logging.WARNING
+    assert_no_secret(records, "echo-secret")

@@ -33,7 +33,9 @@ import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -231,6 +233,53 @@ public class AviationMuteTest
     }
 
     @Test
+    void aDelayedPollCannotUndoAClickOrChangeReach() throws Exception
+    {
+        String click = transcriber(200, "{\"muted\": true, \"talkgroups\": [9102]}", null);
+        for(int status: new int[]{200, 503})
+        {
+            AviationMute.reset();
+            CountDownLatch received = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            String poll = AviationMute.muteUrl(transcriber(status, "{\"muted\": false}", null, () -> {
+                received.countDown();
+                try
+                {
+                    release.await(10, TimeUnit.SECONDS);
+                }
+                catch(InterruptedException e)
+                {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            CompletableFuture<Void> pending = CompletableFuture.runAsync(() -> AviationMute.refresh(poll));
+            try
+            {
+                assertTrue(received.await(10, TimeUnit.SECONDS));
+                assertTrue(AviationMute.set(click, true).get(10, TimeUnit.SECONDS).ok());
+            }
+            finally
+            {
+                release.countDown();
+            }
+            pending.get(10, TimeUnit.SECONDS);
+            assertTrue(AviationMute.isMuted(segment(9102)));
+            assertEquals(AviationMute.Reach.OK, AviationMute.getReach());
+
+            // A fresh poll after the click still observes changes from another device.
+            AviationMute.refresh(poll);
+            if(status == 200)
+            {
+                assertFalse(AviationMute.isMuted());
+            }
+            else
+            {
+                assertEquals(AviationMute.Reach.STARTING, AviationMute.getReach());
+            }
+        }
+    }
+
+    @Test
     void thePollTellsTheMenuOnlyWhenReachChanges() throws Exception
     {
         String down = AviationMute.muteUrl(notRunning());
@@ -265,6 +314,11 @@ public class AviationMuteTest
      */
     private String transcriber(int status, String body, List<String> posted) throws IOException
     {
+        return transcriber(status, body, posted, () -> {});
+    }
+
+    private String transcriber(int status, String body, List<String> posted, Runnable beforeReply) throws IOException
+    {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/listen/aviation-mute", exchange -> {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -274,6 +328,7 @@ public class AviationMuteTest
                 posted.add(request);
             }
 
+            beforeReply.run();
             byte[] answer = body.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(status, answer.length);

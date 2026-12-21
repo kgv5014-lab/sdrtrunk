@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import secrets
+import uuid
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -498,21 +499,31 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         if not audio_bytes:
             return PlainTextResponse("Incomplete call data: no audio", status_code=417)
 
-        # SDRTrunk sends a call again (marked X-Upload-Retry) when the connection dropped before any answer came
-        # back. If the first copy did arrive, the retry is answered as imported and not logged twice. Stored calls
-        # are noted for 10 minutes by file name, time, talkgroup, radio and audio; nothing awaits from this check
-        # to the insert below, where the call is noted, and a copy that failed to store is not noted.
-        seen = getattr(request.app.state, "recent_uploads", None)
-        if seen is None:
-            seen = request.app.state.recent_uploads = {}
-        now = time.monotonic()
-        while seen and next(iter(seen.values()))[0] < now - 600:
-            del seen[next(iter(seen))]
-        fingerprint = (upload.filename, _text(form, "dateTime"), talkgroup, _text(form, "source"),
-                       len(audio_bytes), hash(audio_bytes))
-        if request.headers.get("x-upload-retry") and fingerprint in seen:
-            log.info("Call %s came again from SDRTrunk (TG %s); kept the first copy", seen[fingerprint][1], talkgroup)
-            return PlainTextResponse(SUCCESS_REPLY)
+        # The database arbitrates concurrent attempts, including retries across a restart.
+        upload_id = request.headers.get("x-upload-id")
+        if upload_id is not None:
+            try:
+                upload_id = str(uuid.UUID(upload_id))
+            except ValueError:
+                return PlainTextResponse("Invalid upload ID", status_code=400)
+        else:
+            # Older senders have no ID. Pair one late original with a retry that got here first.
+            seen = getattr(request.app.state, "recent_uploads", None)
+            if seen is None:
+                seen = request.app.state.recent_uploads = {}
+            now = time.monotonic()
+            while seen and next(iter(seen.values()))[0] < now - 600:
+                del seen[next(iter(seen))]
+            fingerprint = (upload.filename, _text(form, "dateTime"), talkgroup, _text(form, "source"),
+                           _text(form, "system"), _text(form, "frequency"), len(audio_bytes), hash(audio_bytes))
+            retry = bool(request.headers.get("x-upload-retry"))
+            if fingerprint in seen:
+                noted, previous, retry_first = seen[fingerprint]
+                if retry or retry_first:
+                    if not retry:
+                        seen[fingerprint] = (noted, previous, False)
+                    log.info("Call %s came again from SDRTrunk (TG %s); kept the first copy", previous, talkgroup)
+                    return PlainTextResponse(SUCCESS_REPLY)
 
         call_time = _int(_text(form, "dateTime"), int(time.time()))
         source = _text(form, "source")
@@ -522,7 +533,7 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
             suffix = ".mp3"
         relative = Path("calls", local.strftime("%Y"), local.strftime("%m"), local.strftime("%d"),
                         f"{local.strftime('%H%M%S')}_TG{_safe(talkgroup)}_R{_safe(source)}_"
-                        f"{secrets.token_hex(3)}{suffix}")
+                        f"{secrets.token_hex(12)}{suffix}")
         target = data_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(audio_bytes)
@@ -545,9 +556,17 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         if request.app.state.aviation:
             # Airport and helicopter channels go to the aviation page, not the main call log.
             call["air"] = request.app.state.aviation.air_of(call)
-        call_id = request.app.state.db.insert_call(call)
-        seen.pop(fingerprint, None)      # noted last, so the oldest stay first
-        seen[fingerprint] = (now, call_id)
+        try:
+            call_id = request.app.state.db.insert_call({**call, "upload_id": upload_id})
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+        if call_id is None:
+            target.unlink(missing_ok=True)
+            return PlainTextResponse(SUCCESS_REPLY)
+        if upload_id is None:
+            seen.pop(fingerprint, None)
+            seen[fingerprint] = (now, call_id, retry)
         request.app.state.worker.submit(call_id)
         if request.app.state.live:
             await live.add_call(request.app.state.live, {**call, "id": call_id}, target)

@@ -57,7 +57,7 @@ public class JvmDiagnosticsTest
      */
     private String errorFile()
     {
-        return mTemp.resolve("program").resolve("bin") + "/../diagnostics/hs_err_pid%p.log";
+        return mTemp.resolve("program").resolve("bin") + "/../diagnostics/sdrtrunk-hs_err_pid%p.log";
     }
 
     private Path dropFolder()
@@ -179,14 +179,14 @@ public class JvmDiagnosticsTest
     void offSwitchStartsNoGcLogOrRecordingButCollectsCrashReports() throws Exception
     {
         Files.createDirectories(dropFolder());
-        Files.writeString(dropFolder().resolve("hs_err_pid4242.log"), "invented crash report");
+        Files.writeString(dropFolder().resolve("sdrtrunk-hs_err_pid4242.log"), "invented crash report");
         JvmDiagnostics diagnostics = new JvmDiagnostics(folder(), false, errorFile());
 
         diagnostics.start();
 
         assertNull(diagnostics.getGcLog());
         assertNull(diagnostics.getRecording());
-        assertEquals(List.of("hs_err_pid4242.log"), names(folder()));
+        assertEquals(List.of("sdrtrunk-hs_err_pid4242.log"), names(folder()));
         assertEquals(List.of(), names(dropFolder()));
     }
 
@@ -195,16 +195,17 @@ public class JvmDiagnosticsTest
     {
         Files.createDirectories(dropFolder());
         Files.createDirectories(folder());
-        Files.writeString(dropFolder().resolve("hs_err_pid11.log"), "invented crash report");
+        Files.writeString(dropFolder().resolve("sdrtrunk-hs_err_pid11.log"), "invented crash report");
         Files.writeString(dropFolder().resolve("hs_err_pid11.jfr"), "invented crash recording");
+        Files.writeString(dropFolder().resolve("hs_err_pid11.log"), "another application");
         Files.writeString(dropFolder().resolve("notes.txt"), "not a crash report");
-        Files.writeString(folder().resolve("hs_err_pid11.log"), "older report with the same process id");
+        Files.writeString(folder().resolve("sdrtrunk-hs_err_pid11.log"), "older report with the same process id");
 
         new JvmDiagnostics(folder(), false, errorFile()).collectCrashReports();
 
-        assertEquals(List.of("hs_err_pid11-1.log", "hs_err_pid11.jfr", "hs_err_pid11.log"), names(folder()));
-        assertEquals("invented crash report", Files.readString(folder().resolve("hs_err_pid11-1.log")));
-        assertEquals(List.of("notes.txt"), names(dropFolder()));
+        assertEquals(List.of("sdrtrunk-hs_err_pid11-1.log", "sdrtrunk-hs_err_pid11.log"), names(folder()));
+        assertEquals("invented crash report", Files.readString(folder().resolve("sdrtrunk-hs_err_pid11-1.log")));
+        assertEquals(List.of("hs_err_pid11.jfr", "hs_err_pid11.log", "notes.txt"), names(dropFolder()));
     }
 
     @Test
@@ -219,13 +220,23 @@ public class JvmDiagnosticsTest
     {
         Path repository = folder().resolve(JvmDiagnostics.RECORDING_REPOSITORY);
         Path oldRun = Files.createDirectories(repository.resolve("2026_12_01_10_00_00_100"));
-        Files.writeString(oldRun.resolve("chunk.jfr"), "invented");
+        Files.writeString(oldRun.resolve("2026_12_01_10_00_00.jfr"), "invented");
         Path killedRun = Files.createDirectories(repository.resolve("2026_12_02_10_00_00_200"));
-        Files.writeString(killedRun.resolve("chunk.jfr"), "invented");
+        Files.writeString(killedRun.resolve("2026_12_01_10_00_00.jfr"), "invented");
         Path saved = Files.writeString(folder().resolve("sdrtrunk-20261201-100000.jfr"), "invented");
         Path empty = Files.writeString(folder().resolve("sdrtrunk-20261202-100000.jfr"), "");
         Path crash = Files.writeString(folder().resolve("hs_err_pid300.jfr"), "invented");
         Path other = Files.writeString(folder().resolve("notes.txt"), "kept");
+        Files.writeString(repository.resolve(oldRun.getFileName() + ".sdrtrunk"), "2147483647");
+        Files.writeString(repository.resolve(killedRun.getFileName() + ".sdrtrunk"), "2147483647");
+        Path archive = Files.createDirectories(repository.resolve("archive"));
+        Path sentinel = Files.writeString(archive.resolve("keep.txt"), "unrelated");
+        Path active = Files.createDirectories(repository.resolve("2026_12_03_10_00_00_300"));
+        Path liveChunk = Files.writeString(active.resolve("2026_12_03_10_00_00.jfr"), "live");
+        Files.writeString(repository.resolve(active.getFileName() + ".sdrtrunk"),
+            Long.toString(ProcessHandle.current().pid()));
+        age(active, 80);
+        age(archive, 80);
         age(oldRun, 60);
         age(saved, 50);
         age(crash, 40);
@@ -240,6 +251,8 @@ public class JvmDiagnosticsTest
         assertFalse(Files.exists(saved));
         assertFalse(Files.exists(oldRun));
         assertTrue(Files.exists(other));
+        assertTrue(Files.exists(sentinel));
+        assertTrue(Files.exists(liveChunk));
     }
 
     @Test
@@ -248,14 +261,14 @@ public class JvmDiagnosticsTest
         Files.createDirectories(folder());
         for(int x = 0; x < JvmDiagnostics.CRASH_REPORTS_KEPT + 3; x++)
         {
-            age(Files.writeString(folder().resolve("hs_err_pid" + x + ".log"), "invented"), 100 - x);
+            age(Files.writeString(folder().resolve("sdrtrunk-hs_err_pid" + x + ".log"), "invented"), 100 - x);
         }
 
         new JvmDiagnostics(folder(), false, null).start();
 
         List<String> names = names(folder());
         assertEquals(JvmDiagnostics.CRASH_REPORTS_KEPT, names.size());
-        assertFalse(names.contains("hs_err_pid0.log"), "oldest removed");
-        assertTrue(names.contains("hs_err_pid22.log"), "newest kept");
+        assertFalse(names.contains("sdrtrunk-hs_err_pid0.log"), "oldest removed");
+        assertTrue(names.contains("sdrtrunk-hs_err_pid22.log"), "newest kept");
     }
 }

@@ -34,7 +34,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.stream.Stream;
 import javax.management.ObjectName;
 import jdk.jfr.Configuration;
 import jdk.jfr.Recording;
@@ -51,7 +50,7 @@ import org.slf4j.LoggerFactory;
  *     and at most {@link #RECORDING_MAX_SIZE} bytes.  Its data is written to disk in the 'jfr' sub folder while
  *     SDRTrunk runs, so a crash or a kill leaves the last data there, and it is saved as one sdrtrunk-*.jfr file when
  *     SDRTrunk closes.  After a Java crash, Java writes the recording as hs_err_pid*.jfr.</li>
- *     <li>Java crash reports (hs_err_pid*.log).  Java can only be told where to write them when it starts, and the
+ *     <li>Java crash reports (sdrtrunk-hs_err_pid*.log).  Java can only be told where to write them when it starts, and the
  *     launcher does not know the application folder (a stored preference), so the launcher sends them to a
  *     'diagnostics' folder in the program folder (-XX:ErrorFile in build.gradle) and the next start moves them here.</li>
  * </ul>
@@ -91,7 +90,7 @@ public class JvmDiagnostics
     public static final int PREVIOUS_RECORDINGS_KEPT = 2;
     public static final int CRASH_REPORTS_KEPT = 20;
 
-    static final String CRASH_FILE_PREFIX = "hs_err_pid";
+    static final String CRASH_FILE_PREFIX = "sdrtrunk-hs_err_pid";
     static final String RECORDING_FILE_PREFIX = "sdrtrunk-";
     private static final String DIAGNOSTIC_COMMAND = "com.sun.management:type=DiagnosticCommand";
     private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
@@ -191,8 +190,8 @@ public class JvmDiagnostics
         mLog.info("JVM diagnostics in [" + mFolder + "]: " +
             (gcLog ? GC_LOG_NAME + " (" + (GC_LOG_FILE_COUNT + 1) + " files of " + GC_LOG_FILE_SIZE_MB +
                 " MB at most)" : "no GC log") + ", " +
-            (recording ? "flight recording (last " + RECORDING_MAX_AGE.toDays() + " days, " +
-                (RECORDING_MAX_SIZE / 1024 / 1024) + " MB at most, saved as " +
+            (recording ? "flight recording (up to " + RECORDING_MAX_AGE.toDays() + " days or " +
+                (RECORDING_MAX_SIZE / 1024 / 1024) + " MB, whichever limit is reached first, saved as " +
                 mRecording.getDestination().getFileName() + " when SDRTrunk closes)" : "no flight recording") +
             ", Java crash reports.  Turn off with -D" + PROPERTY + "=off");
     }
@@ -289,7 +288,7 @@ public class JvmDiagnostics
             return;
         }
 
-        for(Path report : list(dropFolder, p -> isFile(p) && p.getFileName().toString().startsWith(CRASH_FILE_PREFIX)))
+        for(Path report : list(dropFolder, p -> isFile(p) && isCrashReport(p)))
         {
             try
             {
@@ -317,7 +316,39 @@ public class JvmDiagnostics
 
         List<Path> recordings = new ArrayList<>(list(mFolder, p -> isFile(p) &&
             (isSavedRecording(p) || isCrashRecording(p))));
-        recordings.addAll(list(mFolder.resolve(RECORDING_REPOSITORY), Files::isDirectory));
+        Path root = mFolder.resolve(RECORDING_REPOSITORY);
+        //JFR creates and removes its own subfolder. Keep ownership metadata outside it.
+        for(Path marker : list(root, p -> isFile(p) && p.getFileName().toString().endsWith(".sdrtrunk")))
+        {
+            try
+            {
+                String name = marker.getFileName().toString();
+                Path repository = marker.resolveSibling(name.substring(0, name.length() - ".sdrtrunk".length()));
+                if(size(marker) > 20 || !name.matches("[0-9_]+[.]sdrtrunk"))
+                {
+                    continue;
+                }
+
+                long pid = Long.parseLong(Files.readString(marker));
+                if(pid <= 0 || ProcessHandle.of(pid).isPresent())
+                {
+                    continue;
+                }
+
+                if(Files.notExists(repository))
+                {
+                    Files.deleteIfExists(marker);
+                }
+                else if(Files.isDirectory(repository, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                {
+                    recordings.add(repository);
+                }
+            }
+            catch(Exception e)
+            {
+                mLog.warn("JVM diagnostics: skipping repository marker " + marker + ": " + e);
+            }
+        }
         deleteOldest(recordings, PREVIOUS_RECORDINGS_KEPT);
     }
 
@@ -375,6 +406,19 @@ public class JvmDiagnostics
                 LocalDateTime.now().format(FILE_TIME) + ".jfr"));
             recording.start();
             mRecording = recording;
+            try
+            {
+                Path actual = Path.of(System.getProperty("jdk.jfr.repository"));
+                if(repository.equals(actual.getParent()))
+                {
+                    Files.writeString(repository.resolve(actual.getFileName() + ".sdrtrunk"),
+                        Long.toString(ProcessHandle.current().pid()), java.nio.file.StandardOpenOption.CREATE_NEW);
+                }
+            }
+            catch(Exception e)
+            {
+                mLog.warn("JVM diagnostics: repository will be excluded from cleanup: " + e);
+            }
             return true;
         }
         catch(Throwable t)
@@ -413,13 +457,13 @@ public class JvmDiagnostics
     private static boolean isCrashReport(Path path)
     {
         String name = path.getFileName().toString();
-        return name.startsWith(CRASH_FILE_PREFIX) && name.endsWith(".log");
+        return name.matches(CRASH_FILE_PREFIX + "[0-9]+(-[0-9]+)?[.]log");
     }
 
     private static boolean isCrashRecording(Path path)
     {
         String name = path.getFileName().toString();
-        return name.startsWith(CRASH_FILE_PREFIX) && name.endsWith(".jfr");
+        return name.matches("hs_err_pid[0-9]+[.]jfr");
     }
 
     private static boolean isSavedRecording(Path path)
@@ -430,7 +474,7 @@ public class JvmDiagnostics
 
     private static boolean isFile(Path path)
     {
-        return Files.isRegularFile(path);
+        return Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS);
     }
 
     private static long size(Path path)
@@ -494,16 +538,25 @@ public class JvmDiagnostics
     }
 
     /**
-     * Deletes a file or a folder with its contents.  Files still in use (for example by another running copy) are
+     * Deletes a file or only JFR chunks from a marked, inactive repository.  Files still in use (for example by another running copy) are
      * left alone.
      */
     private static void delete(Path path)
     {
-        try(Stream<Path> walk = Files.walk(path))
+        try
         {
-            for(Path entry : walk.sorted(Comparator.reverseOrder()).toList())
+            if(Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS))
             {
-                Files.deleteIfExists(entry);
+                for(Path chunk : list(path, p -> isFile(p) && p.getFileName().toString().matches("[0-9_]+[.]jfr")))
+                {
+                    Files.deleteIfExists(chunk);
+                }
+                Files.delete(path);
+                Files.deleteIfExists(path.resolveSibling(path.getFileName() + ".sdrtrunk"));
+            }
+            else
+            {
+                Files.deleteIfExists(path);
             }
         }
         catch(Exception e)

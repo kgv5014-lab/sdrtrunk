@@ -49,6 +49,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.List;
 import java.util.Optional;
 import java.util.Queue;
@@ -74,6 +77,9 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
     private static final String MULTIPART_FORM_DATA = MULTIPART_TYPE + "/" + DEFAULT_SUBTYPE;
     private Queue<AudioRecording> mAudioRecordingQueue = new LinkedTransferQueue<>();
     private ScheduledFuture<?> mAudioRecordingProcessorFuture;
+    private static final int MAX_UPLOADS = 8;
+    private final Set<CompletableFuture<UploadRetry.Outcome>> mUploads = new HashSet<>();
+    private volatile AudioRecordingProcessor mProcessor;
     private HttpClient mHttpClient = newHttpClient();
     private long mLastConnectionAttempt;
     private long mConnectionAttemptInterval = 5000; //Every 5 seconds
@@ -108,7 +114,7 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
      * Starts the audio recording processor thread
      */
     @Override
-    public void start()
+    public synchronized void start()
     {
         setBroadcastState(BroadcastState.CONNECTING);
         String response = testConnection(getBroadcastConfiguration());
@@ -130,7 +136,8 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
 
         if(mAudioRecordingProcessorFuture == null)
         {
-            mAudioRecordingProcessorFuture = ThreadPool.SCHEDULED.scheduleAtFixedRate(new AudioRecordingProcessor(),
+            mProcessor = new AudioRecordingProcessor();
+            mAudioRecordingProcessorFuture = ThreadPool.SCHEDULED.scheduleAtFixedRate(mProcessor,
                 0, 500, TimeUnit.MILLISECONDS);
         }
     }
@@ -139,7 +146,7 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
      * Stops the audio recording processor thread
      */
     @Override
-    public void stop()
+    public synchronized void stop()
     {
         if(mAudioRecordingProcessorFuture != null)
         {
@@ -156,6 +163,16 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
     @Override
     public void dispose()
     {
+        synchronized(mUploads)
+        {
+            mProcessor = null;
+            for(var upload : List.copyOf(mUploads))
+            {
+                upload.cancel(true);
+            }
+            mUploads.clear();
+        }
+
         AudioRecording audioRecording = mAudioRecordingQueue.poll();
 
         while(audioRecording != null)
@@ -268,11 +285,19 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
      * Processes any enqueued audio recordings. This method employs asynchronous
      * interaction with the server, so multiple audio recording uploads can occur simultaneously.
      */
-    private void processRecordingQueue()
+    private boolean hasCapacity(AudioRecordingProcessor processor)
+    {
+        synchronized(mUploads)
+        {
+            return processor == mProcessor && mUploads.size() < MAX_UPLOADS;
+        }
+    }
+
+    private void processRecordingQueue(AudioRecordingProcessor processor)
     {
 
         
-        while(connected() && !mAudioRecordingQueue.isEmpty())
+        while(hasCapacity(processor) && connected() && processor == mProcessor && !mAudioRecordingQueue.isEmpty())
         {
             final AudioRecording audioRecording = mAudioRecordingQueue.poll();
             broadcast(new BroadcastEvent(this, BroadcastEvent.Event.BROADCASTER_QUEUE_CHANGE));
@@ -346,68 +371,87 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
                             .POST(bodyBuilder.build())
                             .build();
 
-                        //A try that fails before any answer (a kept-alive connection the server had just closed)
-                        //is sent once more on a new connection; only when that fails too is it an error.
-                        UploadRetry.send(mHttpClient, RdioScannerBroadcaster::newHttpClient, fileRequest)
-                            .whenComplete((outcome, unexpected) -> {
-                                HttpResponse<String> fileResponse = outcome != null ? outcome.response() : null;
-                                Throwable throwable1 = outcome != null ? outcome.error() : unexpected;
-                                String retried = outcome != null && outcome.retried() ?
-                                    " (first try: " + describe(null, outcome.firstError()) + ")" : "";
+                        CompletableFuture<UploadRetry.Outcome> upload;
+                        synchronized(mUploads)
+                        {
+                            if(processor != mProcessor)
+                            {
+                                audioRecording.setStatus(this, StreamStatus.NOT_SENT, "Stream stopped");
+                                return;
+                            }
+                            upload = UploadRetry.send(mHttpClient, RdioScannerBroadcaster::newHttpClient, fileRequest);
+                            mUploads.add(upload);
+                        }
 
-                                if(throwable1 != null || fileResponse == null || fileResponse.statusCode() != 200)
+                        upload.whenComplete((outcome, unexpected) -> {
+                            synchronized(mUploads)
+                            {
+                                mUploads.remove(upload);
+                                if(processor != mProcessor || upload.isCancelled())
                                 {
-                                    audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.ERROR,
-                                        "Upload failed: " + describe(fileResponse, throwable1) +
-                                            (retried.isEmpty() ? "" : ", also when sent again" + retried));
-                                    setBroadcastState(BroadcastState.TEMPORARY_BROADCAST_ERROR);
-                                    mLog.error(getBroadcastConfiguration().getServiceName() + " API file upload fail " +
-                                        describe(fileResponse, throwable1) +
-                                        (retried.isEmpty() ? "" : " - also when sent again" + retried));
+                                    audioRecording.setStatus(this, StreamStatus.NOT_SENT, "Stream stopped");
+                                    return;
+                                }
+                            }
 
-                                    incrementErrorAudioCount();
+                            HttpResponse<String> fileResponse = outcome != null ? outcome.response() : null;
+                            Throwable throwable1 = outcome != null ? outcome.error() : unexpected;
+                            String retried = outcome != null && outcome.retried() ?
+                                " (first try: " + describe(null, outcome.firstError()) + ")" : "";
+
+                            if(throwable1 != null || fileResponse == null || fileResponse.statusCode() != 200)
+                            {
+                                audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.ERROR,
+                                    "Upload failed: " + describe(fileResponse, throwable1) +
+                                        (retried.isEmpty() ? "" : ", also when sent again" + retried));
+                                setBroadcastState(BroadcastState.TEMPORARY_BROADCAST_ERROR);
+                                mLog.error(getBroadcastConfiguration().getServiceName() + " API file upload fail " +
+                                    describe(fileResponse, throwable1) +
+                                    (retried.isEmpty() ? "" : " - also when sent again" + retried));
+
+                                incrementErrorAudioCount();
+                                broadcast(new BroadcastEvent(RdioScannerBroadcaster.this,
+                                    BroadcastEvent.Event.BROADCASTER_ERROR_COUNT_CHANGE));
+                            }
+                            else
+                            {
+                                String fileResponseString = fileResponse.body();
+
+                                if(!retried.isEmpty())
+                                {
+                                    mLog.info(getBroadcastConfiguration().getServiceName() + " API upload sent " +
+                                        "again on a new connection" + retried + ": " + describe(fileResponse, null));
+                                }
+
+                                if(fileResponseString.contains("Call imported successfully."))
+                                {
+                                    audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.SENT,
+                                        retried.isEmpty() ? null : "Sent again on a new connection" + retried);
+                                    incrementStreamedAudioCount();
                                     broadcast(new BroadcastEvent(RdioScannerBroadcaster.this,
-                                        BroadcastEvent.Event.BROADCASTER_ERROR_COUNT_CHANGE));
+                                        BroadcastEvent.Event.BROADCASTER_STREAMED_COUNT_CHANGE));
+                                }
+                                else if(fileResponseString.contains("duplicate call rejected"))
+                                {
+                                    //Rdio Scanner is telling us to skip audio upload - someone already uploaded it
+                                    audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.DUPLICATE,
+                                        "The server rejected the call as a duplicate");
                                 }
                                 else
                                 {
-                                    String fileResponseString = fileResponse.body();
-
-                                    if(!retried.isEmpty())
-                                    {
-                                        mLog.info(getBroadcastConfiguration().getServiceName() + " API upload sent " +
-                                            "again on a new connection" + retried + ": " + describe(fileResponse, null));
-                                    }
-
-                                    if(fileResponseString.contains("Call imported successfully."))
-                                    {
-                                        audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.SENT,
-                                            retried.isEmpty() ? null : "Sent again on a new connection" + retried);
-                                        incrementStreamedAudioCount();
-                                        broadcast(new BroadcastEvent(RdioScannerBroadcaster.this,
-                                            BroadcastEvent.Event.BROADCASTER_STREAMED_COUNT_CHANGE)); 
-                                    }
-                                    else if(fileResponseString.contains("duplicate call rejected"))
-                                    {
-                                        //Rdio Scanner is telling us to skip audio upload - someone already uploaded it
-                                        audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.DUPLICATE,
-                                            "The server rejected the call as a duplicate");
-                                    }
-                                    else
-                                    {
-                                        audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.ERROR,
-                                            "Unexpected server response: " + describe(fileResponse, null));
-                                        incrementErrorAudioCount();
-                                        broadcast(new BroadcastEvent(RdioScannerBroadcaster.this,
-                                            BroadcastEvent.Event.BROADCASTER_ERROR_COUNT_CHANGE));
-                                        setBroadcastState(BroadcastState.TEMPORARY_BROADCAST_ERROR);
-                                        mLog.error(getBroadcastConfiguration().getServiceName() + " API file upload fail " + describe(fileResponse, throwable1));
-                                    }
-
-
+                                    audioRecording.setStatus(RdioScannerBroadcaster.this, StreamStatus.ERROR,
+                                        "Unexpected server response: " + describe(fileResponse, null));
+                                    incrementErrorAudioCount();
+                                    broadcast(new BroadcastEvent(RdioScannerBroadcaster.this,
+                                        BroadcastEvent.Event.BROADCASTER_ERROR_COUNT_CHANGE));
+                                    setBroadcastState(BroadcastState.TEMPORARY_BROADCAST_ERROR);
+                                    mLog.error(getBroadcastConfiguration().getServiceName() + " API file upload fail " + describe(fileResponse, throwable1));
                                 }
-                         
-                            });
+
+
+                            }
+
+                        });
                     }
                     else
                     {
@@ -679,6 +723,7 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
             .addPart(FormField.TEST, 1);
 
         HttpRequest request = HttpRequest.newBuilder()
+            .timeout(Duration.ofSeconds(20))
             .uri(URI.create(configuration.getHost()))
             .header(HttpHeaders.CONTENT_TYPE, MULTIPART_FORM_DATA + "; boundary=" + bodyBuilder.getBoundary())
             .header(HttpHeaders.USER_AGENT, "sdrtrunk")
@@ -698,6 +743,10 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
         {
             return e.getLocalizedMessage();
         }
+        finally
+        {
+            httpClient.shutdown();
+        }
     }
 
     public class AudioRecordingProcessor implements Runnable
@@ -705,7 +754,7 @@ public class RdioScannerBroadcaster extends AbstractAudioBroadcaster<RdioScanner
         @Override
         public void run()
         {
-            processRecordingQueue();
+            processRecordingQueue(this);
         }
     }
 

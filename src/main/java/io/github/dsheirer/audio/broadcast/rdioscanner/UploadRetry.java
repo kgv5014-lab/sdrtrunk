@@ -23,7 +23,9 @@ import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -66,65 +68,80 @@ final class UploadRetry
         }
     }
 
+    static final String ID_HEADER = "X-Upload-Id";
+    private static final Duration DEADLINE = Duration.ofSeconds(30);
+
     private UploadRetry()
     {
     }
 
     /**
-     * Sends the request with the client and, if it fails before any answer, once more with a new client from
-     * freshClient (shut down when that try ends). The returned future always completes normally.
+     * Each logical upload has one ID across both attempts. Each exchange has its own deadline.
+     * Cancelling the result also cancels the active HTTP exchange.
      */
     static CompletableFuture<Outcome> send(HttpClient client, Supplier<HttpClient> freshClient, HttpRequest request)
     {
+        HttpRequest first = HttpRequest.newBuilder(request, (name, value) -> true)
+            .setHeader(ID_HEADER, UUID.randomUUID().toString())
+            .timeout(request.timeout().filter(limit -> limit.compareTo(DEADLINE) < 0).orElse(DEADLINE))
+            .build();
         CompletableFuture<Outcome> outcome = new CompletableFuture<>();
-
-        client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
-            if(error == null || !isNoAnswer(error))
+        AtomicBoolean answered = new AtomicBoolean();
+        exchange(client, first, outcome, answered).whenComplete((response, error) -> {
+            if(outcome.isDone() || error == null || answered.get() || !isNoAnswer(error))
             {
                 outcome.complete(new Outcome(response, error, null));
                 return;
             }
 
-            HttpClient fresh;
-
             try
             {
-                fresh = freshClient.get();
-            }
-            catch(Throwable t)
-            {
-                outcome.complete(new Outcome(null, error, null));
-                return;
-            }
-
-            try
-            {
-                HttpRequest again = HttpRequest.newBuilder(request, (name, value) -> true)
+                HttpRequest again = HttpRequest.newBuilder(first, (name, value) -> true)
                     .setHeader(RETRY_HEADER, "1")
                     .build();
-                fresh.sendAsync(again, HttpResponse.BodyHandlers.ofString()).whenComplete((response2, error2) -> {
-                    fresh.shutdown();
-                    outcome.complete(new Outcome(response2, error2, error));
-                });
+                HttpClient fresh = freshClient.get();
+                outcome.whenComplete((result, failure) -> fresh.shutdown());
+                exchange(fresh, again, outcome, answered).whenComplete((response2, error2) ->
+                    outcome.complete(new Outcome(response2, error2, error)));
             }
-            catch(Throwable t)
+            catch(RuntimeException e)
             {
-                fresh.shutdown();
-                outcome.complete(new Outcome(null, t, error));
+                outcome.complete(new Outcome(null, e, error));
             }
         });
 
         return outcome;
     }
 
-    /**
-     * Indicates if the failure is a connection that failed or closed before any answer came back: an IOException
-     * other than a timeout (a slow server may still be working on the first try).
-     */
+    private static CompletableFuture<HttpResponse<String>> exchange(HttpClient client, HttpRequest request,
+        CompletableFuture<Outcome> outcome, AtomicBoolean answered)
+    {
+        if(outcome.isDone())
+        {
+            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException());
+        }
+
+        CompletableFuture<HttpResponse<String>> exchange = client.sendAsync(request, info -> {
+            answered.set(true);
+            return HttpResponse.BodyHandlers.ofString().apply(info);
+        });
+        outcome.whenComplete((result, failure) -> {
+            if(outcome.isCancelled())
+            {
+                exchange.cancel(true);
+            }
+        });
+        return exchange;
+    }
+
+    /** Only retry known stale connection failures before the server sent headers. */
     static boolean isNoAnswer(Throwable error)
     {
         Throwable cause = unwrap(error);
-        return cause instanceof IOException && !(cause instanceof HttpTimeoutException);
+        return cause instanceof IOException &&
+            ("HTTP/1.1 header parser received no bytes".equals(cause.getMessage()) ||
+                "connection reset".equalsIgnoreCase(cause.getMessage()) ||
+                "broken pipe".equalsIgnoreCase(cause.getMessage()));
     }
 
     /**

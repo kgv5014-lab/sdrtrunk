@@ -356,7 +356,7 @@ def configure(RuntimeZipTask rt, List<String> jvmArgs) {
     //program folder and the next start moves them to the application folder's 'diagnostics' folder (JvmDiagnostics,
     //which also makes this folder: Java doesn't make it).  Gradle writes %p as %%p in the Windows script.
     rt.extension.launcherData.get().jvmArgs = jvmArgs + ['-splash:{{BIN_DIR}}/../lib/sdrtrunk-splash.png',
-            '-XX:ErrorFile={{BIN_DIR}}/../diagnostics/hs_err_pid%p.log']
+            '-XX:ErrorFile={{BIN_DIR}}/../diagnostics/sdrtrunk-hs_err_pid%p.log']
 
     //Additional modules to include with auto-detected modules.
     //jdk.charsets - NXDN BIG5 encoding support

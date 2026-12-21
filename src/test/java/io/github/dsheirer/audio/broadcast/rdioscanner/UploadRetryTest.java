@@ -116,6 +116,9 @@ public class UploadRetryTest
         assertEquals(1, freshClients.get());
         //The retry went out on a new connection (2), not on another kept-alive one, marked as a retry
         assertEquals(List.of("1/1", "1/2", "2/1 retry"), mServer.requests());
+        assertEquals(3, mServer.mIds.size());
+        assertFalse(mServer.mIds.get(0).equals(mServer.mIds.get(1)));
+        assertEquals(mServer.mIds.get(1), mServer.mIds.get(2));
         client.shutdownNow();
     }
 
@@ -157,10 +160,28 @@ public class UploadRetryTest
     }
 
     @Test
+    public void unansweredUploadTimesOutWithoutRetry() throws Exception
+    {
+        mServer = new StandInServer((connection, request) -> 0);
+        try(HttpClient client = RdioScannerBroadcaster.newHttpClient())
+        {
+            HttpRequest request = HttpRequest.newBuilder(upload(), (name, value) -> true)
+                .timeout(java.time.Duration.ofSeconds(2)).build();
+            var outcome = UploadRetry.send(client, RdioScannerBroadcaster::newHttpClient, request)
+                .get(10, TimeUnit.SECONDS);
+            assertInstanceOf(HttpTimeoutException.class, UploadRetry.unwrap(outcome.error()));
+            assertFalse(outcome.retried());
+            assertEquals(List.of("1/1"), mServer.requests());
+        }
+    }
+
+    @Test
     public void onlyConnectionFailuresCountAsNoAnswer()
     {
         assertTrue(UploadRetry.isNoAnswer(new IOException("HTTP/1.1 header parser received no bytes")));
         assertTrue(UploadRetry.isNoAnswer(new CompletionException(new IOException("connection reset"))));
+        assertFalse(UploadRetry.isNoAnswer(new IOException("incomplete response body")));
+        assertFalse(UploadRetry.isNoAnswer(new javax.net.ssl.SSLException("invalid certificate")));
         assertFalse(UploadRetry.isNoAnswer(new HttpTimeoutException("request timed out")));
         assertFalse(UploadRetry.isNoAnswer(new CompletionException(new IllegalStateException("bug"))));
     }
@@ -202,6 +223,7 @@ public class UploadRetryTest
     {
         private final ServerSocket mServerSocket;
         private final Script mScript;
+        private final List<String> mIds = Collections.synchronizedList(new ArrayList<>());
         private final List<String> mRequests = Collections.synchronizedList(new ArrayList<>());
         private final List<Socket> mSockets = Collections.synchronizedList(new ArrayList<>());
         private final AtomicInteger mConnections = new AtomicInteger();
@@ -262,6 +284,9 @@ public class UploadRetryTest
                     }
 
                     in.readNBytes(contentLength(headers));
+                    headers.lines().filter(line -> line.regionMatches(true, 0, UploadRetry.ID_HEADER + ":",
+                        0, UploadRetry.ID_HEADER.length() + 1))
+                        .map(line -> line.substring(line.indexOf(':') + 1).trim()).forEach(mIds::add);
                     boolean retry = headers.toLowerCase(Locale.ROOT)
                         .contains("\r\n" + UploadRetry.RETRY_HEADER.toLowerCase(Locale.ROOT) + ": 1\r\n");
                     mRequests.add(connection + "/" + request + (retry ? " retry" : ""));
@@ -270,6 +295,12 @@ public class UploadRetryTest
                     if(status == null)
                     {
                         return; //closed without answering, as a server whose keep-alive just ran out
+                    }
+
+                    if(status == 0)
+                    {
+                        in.read(); // Wait for the client to abandon the stalled exchange
+                        return;
                     }
 
                     byte[] body = (status == 200 ? IMPORTED : "Server error").getBytes(StandardCharsets.UTF_8);

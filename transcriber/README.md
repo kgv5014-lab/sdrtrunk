@@ -948,6 +948,9 @@ Setting it up, once:
 3. In `config.toml`, add the `[summaries]` section from `config.example.toml` and set `enabled = true`.
    Restart the transcriber. The log says "Summaries: using Ollama" after the first one.
 
+The launcher limits llama.cpp's system RAM prompt cache to 512 MiB with `LLAMA_ARG_CACHE_RAM`.
+Older cached prompts can be evicted without reducing the model's context length or changing Whisper.
+
 Run start-ollama.bat before start-transcriber.bat each time, or use start-everything.bat (see
 "Auto-restart"), which does it for you. If Ollama isn't running, everything else works as before; the log says so once, and the
 summaries catch up within a minute of Ollama starting. On start the transcriber also summarizes the last

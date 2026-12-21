@@ -1,6 +1,7 @@
 """Remaking the summaries model without its image add-on (start-ollama.bat)."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 import requests
@@ -118,3 +119,12 @@ def test_main_skips_when_turned_off(tmp_path, monkeypatch):
     cfg.write_text('[summaries]\nenabled = true\ndrop_image_addon = false\n')
     monkeypatch.setattr(tonly, "drop_image_addon", lambda *a: pytest.fail("should not run"))
     assert tonly.main(["x", str(cfg)]) == 0
+
+
+def test_launcher_limits_prompt_cache_before_both_start_modes():
+    lines = (Path(__file__).parents[1] / "start-ollama.bat").read_text().lower().splitlines()
+    limit = lines.index("set llama_arg_cache_ram=512")
+    branch = lines.index("if defined sdrtrunk_hidden (")
+    starts = [i for i, line in enumerate(lines) if line.strip().endswith("ollama serve")]
+    assert len(starts) == 2
+    assert limit < branch < min(starts)

@@ -43,6 +43,9 @@ rem and the new copy then doesn't fit and runs partly on the CPU.
 taskkill /im llama-server.exe /f /t >nul 2>&1
 timeout /t 2 /nobreak >nul
 
+rem Limit llama.cpp host prompt cache in MiB, preserving the full model and context.
+set LLAMA_ARG_CACHE_RAM=512
+
 rem Started with no windows (boot or the tray icon): keep Ollama in this hidden window instead of a new one.
 if defined SDRTRUNK_HIDDEN (
   start "" /b ollama serve

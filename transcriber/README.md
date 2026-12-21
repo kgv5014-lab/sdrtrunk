@@ -842,10 +842,10 @@ only when it is really better, by the same rule as the careful retry (it never w
 or unit). When call summaries are on, the Ollama model also picks among Whisper's own versions; it never
 writes words of its own, and a version that just copies words from another call is never used.
 
-- **Off by default.** To turn it on, copy the `[second_look]` section from `config.example.toml` into
-  `config.toml` (replace any older, commented-out `[second_look]` lines you have) and set
-  `enabled = true`, then restart the transcriber. It needs the self-check on and the faster-whisper
-  backend.
+- **Off by default.** Switch it on with **Second look > On** in the tray icon's menu (no restart needed),
+  or copy the `[second_look]` section from `config.example.toml` into `config.toml` (replace any older,
+  commented-out `[second_look]` lines you have), set `enabled = true` and restart the transcriber. It needs
+  the self-check on and the faster-whisper backend.
 - **It never gets in the way of live calls.** It uses the Whisper model already loaded, one run at a time,
   and starts a try only when the transcriber has nothing to do and no call has come in for 15 seconds
   (`quiet_seconds`). A call that comes in waits at most for the one try already running (a few seconds).
@@ -859,6 +859,30 @@ writes words of its own, and a version that just copies words from another call 
 - A changed call gets what a hand fix gets: who is talking is worked out again, and a call that wasn't on
   the map is tried again. Its call summary is not rewritten.
 - Every version Whisper made at night is kept in the database, like the careful retry's.
+
+**Working it by hand.** Right-click the tray icon and open **Second look**. Its top line says whether it is
+on or off and why (`config.toml`, or "set by hand"), what it is doing (looking at calls, waiting for a quiet
+moment, paused, done for tonight, or when the next night starts) and how many calls the last pass looked at
+and changed. Below that:
+
+- **Run now** starts a pass right away, also in the daytime, with the same care as at night: it still
+  waits until the transcriber is idle and the radio has been quiet for `quiet_seconds`, and a live call
+  waits at most for the one try in hand. It stops when no unsure calls are left, when the night's
+  `max_calls` is reached (calls looked at with Run now count towards that night, which runs from noon to
+  noon), or when you pause it or switch it off. If there is nothing to do it says why in a small window.
+- **Pause tonight** stops it until the next night's `start_hour`: pressed during the night hours, for the
+  rest of that night; pressed in the day, for the coming night. A try already running finishes first (a few
+  seconds). It is ticked while paused; click it again, or use Run now, to end the pause.
+- **On / Off** switch it without a restart. Off also stops a pass that is going on, after the try in hand.
+
+The call log page shows the same line at the top, with a **Run now** button when a pass can start (it
+updates every few seconds; friends on the share link never see it or reach it).
+
+On, Off and the pause are kept in `data\second-look.json`, so they stay after a restart or an update, and
+**they win over `enabled` in config.toml** (which is never changed). To go back to what config.toml says,
+delete `data\second-look.json` (the tray then shows "(config.toml)" again). If another program (a virus
+scanner, an editor) has that file open, a click may answer "Couldn't save second-look.json just now": click
+again in a moment.
 
 To see what it would do without changing anything, double-click **second-look.bat** (the 20 newest unsure
 calls; `second-look.bat 50` for 50). It opens a report in your browser. The transcriber can keep running,
@@ -1024,8 +1048,8 @@ Recording, streaming, the map, the phone pages and alerts all work as usual. It 
   running. Orange: starting, edit mode or updating. Red: one stopped (a pop-up says which; the watchdog
   restarts it). Grey: the watchdog isn't running. Hover for a summary; double-click opens the map.
   Right-click for: each program's state, Open the map, PC speakers (on/off), Open SDRTrunk window (edit
-  mode), Restart everything, Stop all, Start with windows, Update everything (runs
-  the updater), Show the log, and Close this icon.
+  mode), Second look (Run now, Pause tonight, On/Off; see Overnight second look), Restart everything,
+  Stop all, Start with windows, Update everything (runs the updater), Show the log, and Close this icon.
 * **Windows while you're signed in:** when you sign in and everything is running with no windows (started
   at boot), the tray icon starts it all again with its normal windows, about a minute of radio traffic.
   Untick **Open the windows when I'm signed in** in its menu to leave things hidden. The updater follows the

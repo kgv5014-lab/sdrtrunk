@@ -4,8 +4,9 @@
 #
 # The dot by the clock shows how the background programs are doing, from watchdog-status.json:
 #   green = all running, orange = starting, edit mode or updating, red = one stopped, grey = no watchdog.
-# Right-click it for the map, edit mode, the PC speakers, restart, stop all, start (each program, with
-# its windows), update and the log.
+# Right-click it for the map, edit mode, the PC speakers, the second look (run now, pause tonight, on/off,
+# asked of the transcriber at 127.0.0.1 on its port), restart, stop all, start (each program, with its
+# windows), update and the log.
 # While you are signed in the programs run with their windows: the first time this icon sees them running
 # with no windows (started at boot), it starts them again with windows. Untick "Open the windows when I'm
 # signed in" in the menu to leave them hidden. Only a status the watchdog wrote after this icon started
@@ -222,6 +223,103 @@ function Show-ControlResult {
     Update-Tray
 }
 
+# ---- The second look (calls still unsure get another try, at night or with Run now), through the
+# transcriber's own web service on this PC (/api/second-look). The transcriber keeps the switch in its data
+# folder; config.toml is never changed. tests\tray_second_look.ps1 tests these functions without the tray.
+
+# One HTTP request to the transcriber. Returns @{ Code; Body } for any answer (a refusal too), and throws
+# when nothing answered.
+function Send-TranscriberRequest([string]$Method, [string]$Url) {
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.Method = $Method
+    $request.Timeout = 3000
+    $request.ReadWriteTimeout = 3000
+    $request.Proxy = $null
+    if ($Method -eq 'POST') { $request.ContentLength = 0 }
+    try {
+        $response = $request.GetResponse()
+    } catch {
+        $e = $_.Exception
+        while ($e -and -not ($e -is [System.Net.WebException])) { $e = $e.InnerException }
+        if (-not $e -or -not $e.Response) { throw }
+        $response = $e.Response
+    }
+    try {
+        $reader = New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)
+        try { $body = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        return @{ Code = [int]$response.StatusCode; Body = $body }
+    } finally {
+        $response.Close()
+    }
+}
+
+# Action '' asks for the status; on, off, run, pause or resume works that control. Send: the request
+# (Send-TranscriberRequest; the test gives a stand-in). Returns @{ Ok; Status; Message }: Status is the
+# transcriber's status answer, Message what went wrong, in words for a message box.
+function Invoke-SecondLook([string]$Action, [int]$Port, [scriptblock]$Send = $null) {
+    if (-not $Send) { $Send = ${function:Send-TranscriberRequest} }
+    $url = "http://127.0.0.1:$Port/api/second-look"
+    $method = 'GET'
+    if ($Action) { $url += "/$Action"; $method = 'POST' }
+    try {
+        $answer = & $Send $method $url
+    } catch {
+        return @{ Ok = $false; Status = $null; Message = 'The transcriber did not answer. Is it running? (See the dot by the clock.)' }
+    }
+    $data = $null
+    try { $data = [string]$answer.Body | ConvertFrom-Json -ErrorAction Stop } catch { }
+    if ($answer.Code -eq 200 -and $data) { return @{ Ok = $true; Status = $data; Message = '' } }
+    $why = if ($data -and $data.detail) { [string]$data.detail } else { "The transcriber answered with error $($answer.Code)." }
+    return @{ Ok = $false; Status = $null; Message = $why }
+}
+
+# What the Second look submenu shows for an Invoke-SecondLook result: up to two status lines and which
+# items are ticked or can be used.
+function Get-SecondLookMenu($Result) {
+    $menuState = @{ Lines = @(); On = $false; Off = $false; CanSwitch = $false; CanRun = $false; Paused = $false; CanPause = $false }
+    if (-not $Result.Ok) {
+        $menuState.Lines = @('Second look: ' + $Result.Message)
+        return $menuState
+    }
+    $s = $Result.Status
+    $menuState.Lines = @(([string]$s.line) -split '\. (?=Last pass)' | Where-Object { $_ } | Select-Object -First 2)
+    if (-not $s.available) { return $menuState }
+    $menuState.On = [bool]$s.on
+    $menuState.Off = -not $s.on
+    $menuState.CanSwitch = $true
+    $menuState.CanRun = [bool]$s.can_run
+    $menuState.Paused = $s.state -eq 'paused'
+    $menuState.CanPause = [bool]$s.on
+    return $menuState
+}
+
+function Show-SecondLook($Result) {
+    $m = Get-SecondLookMenu $Result
+    for ($i = 0; $i -lt $secondLookLines.Count; $i++) {
+        $secondLookLines[$i].Visible = $i -lt $m.Lines.Count
+        if ($i -lt $m.Lines.Count) { $secondLookLines[$i].Text = $m.Lines[$i] }
+    }
+    $secondLookRun.Enabled = $m.CanRun
+    $secondLookPause.Enabled = $m.CanPause
+    $secondLookPause.Checked = $m.Paused
+    $secondLookOn.Enabled = $m.CanSwitch
+    $secondLookOn.Checked = $m.On
+    $secondLookOff.Enabled = $m.CanSwitch
+    $secondLookOff.Checked = $m.Off
+}
+
+function Use-SecondLook([string]$Action) {
+    $result = Invoke-SecondLook $Action $script:port
+    if (-not $result.Ok) {
+        [System.Windows.Forms.MessageBox]::Show($result.Message, 'Second look') | Out-Null
+        return
+    }
+    Show-SecondLook $result
+    if ($Action -eq 'run') {
+        $tray.ShowBalloonTip(4000, 'Second look', 'Started. It gives way to live calls; right-click again to see how far it got.', [System.Windows.Forms.ToolTipIcon]::Info)
+    }
+}
+
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = $icons.off
 $tray.Text = 'SDRTrunk Plus'
@@ -283,6 +381,18 @@ $ollamaAppItem = Add-Item "Close Ollama's own app automatically" {
     if (Test-Path $ollamaAppFile) { Remove-Item $ollamaAppFile -ErrorAction SilentlyContinue }
     else { Set-Content $ollamaAppFile "Ollama's own app allowed from the tray icon" }
 }
+# Asked of the transcriber each time the submenu opens (Show-SecondLook).
+$secondLookMenu = Add-Item 'Second look' $null
+$secondLookLines = @()
+foreach ($i in 0..1) { $it = Add-Item '' $null $secondLookMenu; $it.Enabled = $false; $secondLookLines += $it }
+[void]$secondLookMenu.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$secondLookRun = Add-Item 'Run now' { Use-SecondLook 'run' } $secondLookMenu
+$secondLookPause = Add-Item 'Pause tonight' {
+    if ($secondLookPause.Checked) { Use-SecondLook 'resume' } else { Use-SecondLook 'pause' }
+} $secondLookMenu
+$secondLookOn = Add-Item 'On' { Use-SecondLook 'on' } $secondLookMenu
+$secondLookOff = Add-Item 'Off' { Use-SecondLook 'off' } $secondLookMenu
+$secondLookMenu.add_DropDownOpening({ Show-SecondLook (Invoke-SecondLook '' $script:port) })
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 Add-Item 'Restart everything' {
     if (-not $script:status) {

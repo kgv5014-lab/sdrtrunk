@@ -46,6 +46,10 @@
   .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
   .note { color: var(--muted); font-size: 12px; }
   .note a { color: var(--accent); cursor: pointer; margin-left: 4px; }
+  /* The overnight second look's status line, with Run now (not for guests). */
+  #second-look { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; color: var(--muted); font-size: 12px; margin-top: 8px; }
+  #second-look[hidden] { display: none; }
+  #second-look button { padding: 2px 10px; font-size: 12px; }
   #more { display: block; margin: 16px auto; }
   #more[hidden] { display: none; }
   /* The shared, view-only map for friends (share.py): no editing, settings or admin pages. */
@@ -68,6 +72,11 @@
   <span id="status" class="admin"></span>
 </header>
 <main>
+  <div id="second-look" class="admin" hidden>
+    <span id="second-look-line"></span>
+    <button id="second-look-run" hidden>Run now</button>
+    <span id="second-look-note" class="low"></span>
+  </div>
   <div id="calls"></div>
   <button id="more" hidden>Older calls</button>
 </main>
@@ -297,11 +306,44 @@ async function refreshStatus() {
   } catch (e) { $('status').textContent = 'service unreachable'; }
 }
 
+// The overnight second look: on or off, what it is doing and its last pass (the same line as the tray's
+// menu), and Run now, which starts a pass now, also in the daytime. Not for guests.
+function showSecondLook(s) {
+  $('second-look-line').textContent = s.line;
+  $('second-look-run').hidden = !s.can_run;
+  $('second-look').hidden = false;
+}
+
+async function refreshSecondLook() {
+  if (GUEST) return;
+  try {
+    const res = await fetch('api/second-look');
+    if (!res.ok) throw new Error(res.statusText);
+    showSecondLook(await res.json());
+  } catch (e) { $('second-look').hidden = true; }
+}
+
+$('second-look-run').addEventListener('click', async () => {
+  const button = $('second-look-run');
+  button.disabled = true;
+  $('second-look-note').textContent = '';
+  try {
+    const res = await fetch('api/second-look/run', { method: 'POST' });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(result.detail || res.statusText);
+    showSecondLook(result);
+  } catch (e) {
+    $('second-look-note').textContent = 'Not started: ' + e.message;
+  }
+  button.disabled = false;
+});
+
 // Refreshing rebuilds the list, so skip it while a clip plays or the user has scrolled down.
 function playing() { return [...document.querySelectorAll('audio')].some(a => !a.paused); }
 
 async function tick() {
   await refreshStatus();
+  await refreshSecondLook();
   if (!playing() && !editing && window.scrollY < 200) await load(false);
 }
 

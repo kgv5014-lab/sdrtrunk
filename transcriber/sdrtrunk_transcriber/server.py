@@ -400,8 +400,10 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         app.state.signal = SignalWatch(config.signal, db, alerter) if config.signal.enabled else None
         app.state.speakers = speakers
         # At night, calls still unsure get another careful try with hints from the calls around them
-        # (second_look.py), on the Whisper model the worker loaded.
-        second_look = SecondLook(config, db, worker) if config.second_look.enabled else None
+        # (second_look.py), on the Whisper model the worker loaded. It is there whenever the self-check is on,
+        # so the tray and the call log can switch it on or off, run or pause it without a restart
+        # ([second_look] enabled, or data/second-look.json once switched from there, says whether it runs).
+        second_look = SecondLook(config, db, worker) if worker.selfcheck is not None else None
         if second_look:
             # A changed transcript gets what a hand fix gets (speakers, the map), without learning corrections.
             second_look.on_changed = lambda call_id: _after_fix(app, call_id, db.get_call(call_id))
@@ -753,6 +755,37 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         _after_fix(request.app, call_id, call)
         answers = request.app.state.answers.view()
         return {"id": call_id, "call": jsonable_encoder(_dress_calls(request.app, [dict(call)], answers)[0])}
+
+    # The second look's controls, for the tray icon and the call log (never for guests on the share link:
+    # share.GUEST_API leaves them out, and the public listen port doesn't have them).
+
+    NO_SECOND_LOOK = "The second look needs the self-check on ([self_check] enabled in config.toml)."
+
+    @app.get("/api/second-look")
+    def second_look_status(request: Request):
+        """On or off and why, what it is doing, and the last pass's counts."""
+        look = request.app.state.second_look
+        if look is None:
+            return {"available": False, "on": False, "state": "unavailable", "can_run": False,
+                    "line": "Second look not available: it needs the self-check on"}
+        return look.status()
+
+    @app.post("/api/second-look/{action}")
+    def second_look_control(request: Request, action: str):
+        """on, off (kept in data/second-look.json, over [second_look] enabled), run (a pass now, also
+        outside the night hours), pause (until the next night) or resume. Answers with the status, or 409
+        and why it can't."""
+        if action not in ("on", "off", "run", "pause", "resume"):
+            raise HTTPException(404)
+        look = request.app.state.second_look
+        if look is None:
+            raise HTTPException(409, NO_SECOND_LOOK)
+        do = {"on": lambda: look.set_on(True), "off": lambda: look.set_on(False), "run": look.run_now,
+              "pause": look.pause, "resume": look.resume}[action]
+        try:
+            return do()
+        except second_looks.Refused as e:
+            raise HTTPException(409, str(e))
 
     @app.get("/api/corrections")
     def list_corrections(request: Request):

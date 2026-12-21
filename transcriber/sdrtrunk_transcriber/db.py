@@ -1,5 +1,6 @@
 """SQLite call log with full-text search over transcripts."""
 
+import json
 import logging
 import sqlite3
 import threading
@@ -254,6 +255,19 @@ CREATE TABLE IF NOT EXISTS checks (
 
 -- Every version a careful retry made, live (the self-check's retry) or at night (second_look.py), so retries
 -- can be judged later (E2 A4). One row per version. Older code opening the file never looks at it.
+CREATE TABLE IF NOT EXISTS word_review (
+    call_id INTEGER PRIMARY KEY,
+    raw TEXT NOT NULL,
+    words TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS look_rating (
+    call_id INTEGER PRIMARY KEY,
+    verdict TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS correction_review (
+    call_id INTEGER PRIMARY KEY,
+    original TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS call_versions (
     id INTEGER PRIMARY KEY,
     call_id INTEGER NOT NULL,
@@ -516,7 +530,10 @@ class Database:
 
     def update_call(self, call_id: int, **values):
         assignments = ", ".join(f"{name} = ?" for name in values)
-        with self._lock:
+        with self._lock, self._conn:
+            if values.get("corrected_at") and "transcript" in values:
+                self._conn.execute("INSERT OR IGNORE INTO correction_review "
+                                   "SELECT id, transcript FROM calls WHERE id=? AND transcript IS NOT NULL", (call_id,))
             self._conn.execute(
                 f"UPDATE calls SET {assignments} WHERE id = ?", [*values.values(), call_id]
             )
@@ -554,6 +571,36 @@ class Database:
             rows = self._conn.execute("SELECT * FROM call_versions WHERE call_id = ? ORDER BY id",
                                       (call_id,)).fetchall()
         return [dict(row) for row in rows]
+
+    def save_word_review(self, call_id, raw, words):
+        payload = json.dumps(words, allow_nan=False)
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR REPLACE INTO word_review VALUES (?, ?, ?)", (call_id, raw, payload))
+            self._conn.execute("DELETE FROM word_review WHERE call_id < ?", (call_id - 2000,))
+
+    def accuracy_rows(self):
+        # Keep this request bounded even on a multi-year call log.
+        with self._lock:
+            return [dict(row) for row in self._conn.execute("""
+                SELECT c.id, c.talkgroup, c.talkgroup_label, c.call_time, c.transcript, c.transcript_raw,
+                       c.corrected_at, c.second_look, c.confidence, c.check_status, c.audio_deleted_at,
+                       w.words, r.verdict, f.original
+                FROM calls c LEFT JOIN word_review w ON w.call_id=c.id AND w.raw=c.transcript_raw
+                     AND c.id IN (SELECT call_id FROM word_review ORDER BY call_id DESC LIMIT 50)
+                LEFT JOIN look_rating r ON r.call_id=c.id
+                LEFT JOIN correction_review f ON f.call_id=c.id
+                WHERE c.status='done' ORDER BY c.id DESC LIMIT 1500""")]
+
+    def rate_second_look(self, call_id, verdict):
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT second_look, corrected_at FROM calls WHERE id=?", (call_id,)).fetchone()
+            if not row or row[1] is not None or not json.loads(row[0] or "{}").get("changed"):
+                return False
+            if verdict == "clear":
+                self._conn.execute("DELETE FROM look_rating WHERE call_id=?", (call_id,))
+            else:
+                self._conn.execute("INSERT OR REPLACE INTO look_rating VALUES (?,?)", (call_id, verdict))
+            return True
 
     def second_look_candidates(self, since: int, until: int, limit: int) -> list[int]:
         """Calls the self-check left unsure, between those times, oldest first, that the second look may take:

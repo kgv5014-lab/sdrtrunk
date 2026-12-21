@@ -77,6 +77,8 @@ vocabulary_file = "air-vocabulary.txt"
 level_speakers = true
 
 [faster_whisper]
+# Optional word confidence and playback in /accuracy. Adds GPU work on new calls.
+word_timestamps = false
 model = "large-v3-turbo"
 device = "cuda"
 # start-transcriber.bat finds the GTX 1070 by name and gives Whisper only that card, so this is
@@ -456,3 +458,13 @@ public_url = ""
 talkgroups = []
 # Part of the sound output's name, e.g. "Speakers". Empty = the Windows default.
 device = ""
+
+[workload]
+# Pause background inference under pressure. Live calls retain priority.
+enabled = true
+gpu = true
+log_path = ""  # auto-detect SDRTrunk application log, or specify its full path
+cpu_percent = 90
+gpu_percent = 95
+min_free_mb = 1024
+min_vram_mb = 512

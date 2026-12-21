@@ -1188,3 +1188,37 @@ When learned hints are enabled, live calls can proceed while the history scan ru
 The first calls still use current incident context and configured vocabulary. Historical suggestions appear
 when the scan finishes. Later refreshes keep the previous counts available. Offline comparisons still wait
 for the requested history. Slow-call logs separate preparing Whisper hints from cleaning audio.
+
+## Adaptive workload management and review
+
+Open /app#dashboard on the private transcriber. Under Customize dashboard enable System health and
+Second Look. CPU, available RAM, NVIDIA load and memory, recent SDRTrunk loss warnings and both queues
+help explain why background jobs are waiting. A missing reading is unknown. Use Refresh for the latest
+cached sample. Second Look offers Turn on/off, Run now and Pause tonight/Resume when applicable. Run now
+requests a pass subject to the nightly limit, live traffic and system load.
+
+Adaptive scheduling defaults on. In config.toml, copy the [workload] section from config.example.toml only
+if you want different settings. Restart after changing it. Two high CPU or GPU samples (90% and 95%
+respectively), low available RAM (under 1024 MiB), low free VRAM (under 512 MiB on either GPU), or recent
+reported radio losses can defer new summaries, scheduled recaps and Second Look. Two calm readings clear
+sensor pressure. Live calls take priority. Inference already running may finish. Manual recaps bypass the
+gate. Set enabled = false in [workload] to restore previous scheduling. Set gpu = false to skip NVIDIA
+sampling. Neither control reassigns the cards. The service checks for radio warnings in the recent tail
+of sdrtrunk_app.log. Set log_path to the file if automatic detection fails.
+
+### Accuracy review
+
+Click Accuracy review on Dashboard or open /accuracy. Refresh reads up to 1,500 recent completed calls
+without running a model. Each call list shows at most 50. Here is how to use it:
+
+- Listen to a Second Look change and rate it Better, Similar or Worse. Clear rating removes your vote.
+  Ratings never change the transcript. Use Calls for corrections or Undo. Counts of changes alone do not
+  measure accuracy. Manual edits and undone changes are excluded from the ratings tally.
+- Still unsure lists calls that need a human check. Patterns show repeated three-word openings by channel
+  label. Vocabulary lists words repeatedly introduced by hand edits. Review suggestions for names and
+  errors before adding them to vocabulary.txt. Neither list automatically changes prompts or learns rules.
+- For clickable words, add word_timestamps = true to the existing [faster_whisper] section and restart.
+  This defaults off because alignment costs extra inference time. It applies to new faster-whisper calls,
+  with no backfill. Amber means Whisper assigned a probability below 70%. Scores describe raw model words,
+  before code expansion and corrections. Click a word for a short excerpt of the original recording.
+  Deleted recordings cannot play. Turn timing off and restart if latency or sample loss increases.

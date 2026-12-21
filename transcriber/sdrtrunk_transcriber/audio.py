@@ -348,7 +348,7 @@ def clean(samples: np.ndarray, remove_tones: bool = True,
 
 
 def clean_filtered(filtered: np.ndarray, remove_tones: bool, reduce_noise: bool,
-                   presence_db: float) -> tuple[np.ndarray, float]:
+                   presence_db: float, *, cuts=None) -> tuple[np.ndarray, float]:
     """Finish clean() on the voice band already computed for station ID detection."""
     if reduce_noise:
         filtered, _ = reduce_hiss(filtered)
@@ -356,6 +356,8 @@ def clean_filtered(filtered: np.ndarray, remove_tones: bool, reduce_noise: bool,
     if remove_tones:
         ranges = find_tones(filtered)
         tone_s = sum(end - start for start, end in ranges) / WHISPER_RATE
+        if cuts is not None:
+            cuts.extend(ranges)
         filtered = remove_ranges(filtered, ranges)
     cleaned = normalize(boost_presence(filtered, presence_db))
     # A call that was all tone leaves only silence; give Whisper a full second of it rather than nothing.

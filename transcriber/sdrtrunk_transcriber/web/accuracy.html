@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Transcript review · SDRTrunk Plus</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.5 system-ui;margin:auto;max-width:1080px;background:#0d1117;color:#e0e7ee;padding:20px}
+a{color:#83d5ff}header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between}h1{font-size:26px}h2{font-size:19px;margin:.6em 0}small,.hint{color:#abbacb}
+button{background:#192534;color:inherit;padding:9px 13px;border:1px solid #425269;border-radius:7px;font:inherit;cursor:pointer}
+button[aria-pressed=true],button:hover{border-color:#67dfca;color:#67dfca}button:focus-visible{outline:3px solid #76bdff}
+article{border-top:1px solid #334458;padding:16px 0;overflow-wrap:anywhere}
+.word{padding:4px 6px;margin:2px;border-color:transparent}.word.low{color:#ffd18f;border-color:#976026;background:#392914}
+audio{display:block;width:100%;height:38px;margin:10px 0}#numbers{margin:16px 0;color:#78ddcc}
+#player{position:sticky;top:0;background:#0d1117;padding:4px;z-index:2}
+</style></head>
+<body><header><h1>Transcript review</h1><a href="dashboard">Dashboard</a><a href="./">Calls</a><button id="refresh">Refresh</button></header>
+<div id="numbers"></div><nav id="tabs"></nav>
+<div id="player"><small id="playing" role="status"></small><audio id="audio" controls hidden></audio></div>
+<div id="message" role="status"></div><main id="content"></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), audio=$('audio');
+const tabs={reviews:'Second Look',unsure:'Still unsure',timed:'Word confidence',suggestions:'Vocabulary',patterns:'Dispatch patterns'};
+let data, tab='reviews', until=Infinity, generation=0;
+function el(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function button(title,action,pressed){const b=el('button',title);b.onclick=action;if(pressed!==undefined)b.setAttribute('aria-pressed',pressed);return b}
+function play(c,w){
+  const start=w?Math.max(0,w.start-.45):0;
+  until=w?w.end+.5:Infinity;
+  $('playing').textContent=c.label+' · '+(w?w.word+' · '+Math.round(100*w.probability)+'% model confidence':'Whole call');
+  audio.hidden=false;
+  const url='api/calls/'+c.id+'/audio';
+  if(audio.getAttribute('src')!==url) audio.src=url;
+  audio.currentTime=start;
+  audio.play().catch(e=>{if(e.name!=='AbortError') $('playing').textContent='Recording unavailable';});
+}
+audio.ontimeupdate=()=>{if(audio.currentTime>=until){audio.pause();until=Infinity}};
+async function vote(c,v,b){
+  const buttons=b.parentNode.querySelectorAll('button');
+  for(const item of buttons)item.disabled=true;
+  $('message').textContent='';
+  try{
+    const r=await fetch('api/accuracy/'+c.id+'/'+v,{method:'POST'});
+    if(!r.ok) throw Error();
+    if(c.verdict)data.votes[c.verdict]--;
+    c.verdict=v==='clear'?null:v;
+    if(c.verdict)data.votes[v]=(data.votes[v]||0)+1;
+    draw();
+  }catch{$('message').textContent='Rating not saved. Refresh and retry.'}finally{for(const item of buttons)item.disabled=false}
+}
+function draw(){
+  const d=data,v=d.votes;
+  $('numbers').textContent='Last '+d.sample+' completed calls · '+d.checked+' rechecked · '+d.changed+' changes recorded · '+d.undone+' undone';
+  $('tabs').replaceChildren(...Object.entries(tabs).map(([k,t])=>button(t,()=>{tab=k;draw()},tab===k)));
+  const main=$('content');main.replaceChildren();
+  const tips={
+    reviews:'Your ratings: '+(v.better||0)+' better, '+(v.same||0)+' similar, '+(v.worse||0)+' worse. Rate the change after listening. Ratings do not edit the transcript.',
+    timed:'Select a word to hear its context. Amber marks model confidence below 70%. These are raw Whisper words before formatting.'+(d.enabled?'':' Enable word_timestamps in [faster_whisper] and restart to collect word scores on new calls.'),
+    unsure:'Calls still flagged after self-check. Use Calls for manual corrections.',
+    suggestions:'Terms introduced by manual corrections on at least two calls. Review before adding to vocabulary.txt. Older comparisons use raw text.',
+    patterns:'Three-word openings heard at least three times on one channel. Repetition can also be a recognition error.'};
+  main.append(el('p',tips[tab]));
+  if(!d[tab].length)main.append(el('small','No matching calls in the current sample.'));
+  for(const c of d[tab]){
+    const card=el('article','');main.append(card);
+    if(tab==='patterns'||tab==='suggestions'){card.append(el('strong',c.term||c.phrase),el('span',' · '+c.count+' calls'+(c.group?' · '+c.group:'')));continue}
+    card.append(el('strong',c.label),el('small',' · '+new Date(c.time*1000).toLocaleString()+' · #'+c.id));
+    if(tab==='reviews')card.append(el('p','Before: '+(c.before||'—')));
+    card.append(el('p',(tab==='reviews'?'After: ':'')+c.text));
+    if(tab==='timed'){
+      for(const w of c.words){
+        const b=button(w.word,()=>play(c,w));
+        b.disabled=!c.audio;b.className='word'+(w.probability<.7?' low':'');
+        b.title=Math.round(100*w.probability)+'% · '+w.start+' s';b.setAttribute('aria-label',w.word+' '+b.title);
+        card.append(b);
+      }
+    }
+    const bar=el('div','');bar.className='row';card.append(bar);
+    bar.append(c.audio?button('Play call',()=>play(c)):el('small','Recording expired'));
+    if(tab==='reviews'){
+      for(const [k,t] of Object.entries({better:'Better',same:'Similar',worse:'Worse',clear:'Clear rating'})){
+        if(k==='clear'&&!c.verdict)continue;
+        bar.append(button(t,e=>vote(c,k,e.currentTarget),c.verdict===k));
+      }
+    }
+  }
+}
+async function load(){
+  const id=++generation;
+  $('message').textContent='Reading recent calls…';
+  try{const r=await fetch('api/accuracy',{cache:'no-store'});if(!r.ok)throw Error();
+    const result=await r.json();if(id!==generation)return;data=result;draw();$('message').textContent='';
+  }catch{$('message').textContent='Review unavailable. Try Refresh.'}
+}
+$('refresh').onclick=load;load();
+</script></body></html>

@@ -263,6 +263,9 @@ class TranscriptionWorker:
         """The loaded Whisper backend, or None before it loaded (or when it could not start)."""
         return self._backend
 
+    def live_busy(self) -> bool:
+        return self._busy or self._queue.unfinished_tasks > 0
+
     def idle(self) -> bool:
         """Whether the transcriber has nothing to do: the model is loaded, no call is in hand or waiting
         (a call taken from the queue counts until it is done), and it isn't stopping."""
@@ -288,14 +291,15 @@ class TranscriptionWorker:
         finally:
             self._whisper_lock.release()
 
-    def clean_audio(self, call: dict, samples, *, filtered=None):
+    def clean_audio(self, call: dict, samples, *, filtered=None, cuts=None):
         """The audio as Whisper hears it ([audio] clean), and the seconds of tones cut."""
         tone_s = 0.0
         if self.config.audio.clean:
             if filtered is None:
                 filtered = audio.band_pass(samples)
             samples, tone_s = audio.clean_filtered(filtered, self.config.audio.remove_tones,
-                                                   self.config.audio.reduce_hiss, self.config.audio.presence_db)
+                                                   self.config.audio.reduce_hiss, self.config.audio.presence_db,
+                                                   cuts=cuts)
             if self.is_air(call) and self.config.air_transcripts.level_speakers:
                 samples = audio.level_speakers(samples)
         return samples, tone_s
@@ -407,7 +411,8 @@ class TranscriptionWorker:
             return
 
         air = self.is_air(call)
-        samples, tone_s = self.clean_audio(call, samples, filtered=filtered)
+        cuts = []
+        samples, tone_s = self.clean_audio(call, samples, filtered=filtered, cuts=cuts)
         del filtered
         step("preparing Whisper hints")
 
@@ -452,6 +457,12 @@ class TranscriptionWorker:
             error=TONES_ONLY if not transcript and tone_s >= TONES_ONLY_MIN_S else None,
             **check,
         )
+        if getattr(result, "words", ()):
+            from .accuracy import timed_words
+            try:
+                self.db.save_word_review(call_id, result.text, timed_words(result.words, cuts, duration))
+            except Exception:
+                log.exception("Could not save optional word timing for call %d", call_id)
         notes = ([f"{tone_s:.1f}s of tones cut"] if tone_s else []) + [f"{name} removed" for name in junk] \
             + ([f"address heard as {address_fix}"] if address_fix else [])
         log.info("Call %d TG %s (%.1fs%s) in %d ms: %s", call_id, call["talkgroup"], duration,

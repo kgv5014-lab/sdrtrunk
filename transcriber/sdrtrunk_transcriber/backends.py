@@ -41,12 +41,14 @@ class Segment:
     text: str
     avg_logprob: float | None = None
     no_speech_prob: float | None = None
+    words: tuple = ()
 
 
 @dataclass
 class Transcript:
     text: str
     confidence: float | None
+    words: tuple = ()
 
 
 # Whisper reads audio in 30 s windows and holds 448 tokens per window, up to 224 of them prompt.
@@ -90,13 +92,13 @@ def clean_segments(segments: list[Segment], no_speech_threshold: float,
             continue
         if re.sub(r"\s+", " ", text.lower()) in HALLUCINATIONS:
             continue
-        kept.append(Segment(text, seg.avg_logprob, seg.no_speech_prob))
+        kept.append(Segment(text, seg.avg_logprob, seg.no_speech_prob, seg.words))
     kept, _ = drop_trailing_stock(kept, stock_phrase_logprob, no_speech_threshold)
 
     text = " ".join(seg.text for seg in kept).strip()
     probs = [seg.avg_logprob for seg in kept if seg.avg_logprob is not None]
     confidence = round(sum(probs) / len(probs), 3) if probs else None
-    return Transcript(text, confidence)
+    return Transcript(text, confidence, tuple(w for seg in kept for w in seg.words))
 
 
 def non_english_tokens(tokenizer) -> list[int] | None:
@@ -159,6 +161,7 @@ class FasterWhisperBackend(Backend):
             initial_prompt=prompt or None,
             # Each radio call stands alone; carrying text over spreads one bad guess.
             condition_on_previous_text=False,
+            word_timestamps=fw.word_timestamps,
             vad_filter=fw.vad_filter,
             vad_parameters={"threshold": fw.vad_threshold,
                             "min_silence_duration_ms": fw.vad_min_silence_ms} if fw.vad_filter else None,
@@ -169,7 +172,9 @@ class FasterWhisperBackend(Backend):
             max_new_tokens=token_limit(audio.duration_seconds(samples), tc.max_tokens_per_second),
         )
         return clean_segments(
-            [Segment(s.text, s.avg_logprob, s.no_speech_prob) for s in segments],
+            [Segment(s.text, s.avg_logprob, s.no_speech_prob,
+                     tuple((w.word, w.start, w.end, w.probability) for w in (getattr(s, "words", None) or ())))
+             for s in segments],
             tc.no_speech_threshold, tc.log_prob_threshold,
             tc.stock_phrase_logprob,
         )

@@ -188,10 +188,13 @@ def test_traffic_dashboard_is_private_even_for_signed_in_guests(make_client, tmp
         guest = gate_client(client, data)
         prefix = f"/g/{share.read_path(data)}"
         sign_in(guest, prefix)
-        for page in ("/cameras", "/dashboard"):
+        for page in ("/cameras", "/dashboard", "/accuracy"):
             response = client.get(page)
             assert response.status_code == 200 and "app-frame.js" in response.text
             assert guest.get(prefix + page).status_code == 404
+        for path in ("/api/accuracy", "/api/health", "/api/second-look"):
+            assert guest.get(prefix + path).status_code == 404
+        assert guest.post(prefix + "/api/accuracy/1/better").status_code in (404, 405)
         client.app.state.traffic = SimpleNamespace(
             events=lambda: [{"id": "private"}], public_events=lambda: [{"id": "public"}],
             cameras=lambda: [{"id": 101}], updated=123, error="internal",

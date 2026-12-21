@@ -47,6 +47,7 @@ from .address_fix import AddressBook, AddressFixer
 from .addresses import Gazetteer
 from .aircraft import KINDS, AircraftWatch, incident_helicopters
 from .aviation import AviationLog, tar1090_url
+from .workload import Workload
 from .traffic import Traffic511
 from .config import Config
 from .db import Database
@@ -372,10 +373,15 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         traffic = Traffic511(config) if config.traffic.enabled else None
         if traffic:
             traffic.start()
+        workload = app.state.workload = Workload(config)
+        workload.live_busy = worker.live_busy
+        workload.start()
         if summarizer:
+            summarizer.workload = workload
             summarizer.start()
         recaps = RecapMaker(config, db, alerter) if config.recaps.enabled and config.map.enabled else None
         if recaps:
+            recaps.workload = workload
             recaps.start()
         recordings = RecordingCleanup(config, db)
         if recordings.enabled:
@@ -407,6 +413,7 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         if second_look:
             # A changed transcript gets what a hand fix gets (speakers, the map), without learning corrections.
             second_look.on_changed = lambda call_id: _after_fix(app, call_id, db.get_call(call_id))
+            second_look.workload = workload
             second_look.start()
         app.state.second_look = second_look
         log.info("Listening for SDRTrunk uploads at http://%s:%d/api/call-upload",
@@ -416,6 +423,7 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         # next start. The phone alerts go last, as the others may still send one. The second look goes first,
         # so it never holds Whisper while the transcriber finishes its call.
         stopped = [second_look.stop()] if second_look else []
+        workload.stop()
         stopped += [worker.stop(), recordings.stop()]
         if hints:
             stopped.append(hints.stop())
@@ -662,6 +670,29 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
     @app.get("/app", response_class=HTMLResponse)
     def app_page():
         return webapp.page("app.html")
+
+    @app.get("/api/health")
+    def health_status(request: Request):
+        state = request.app.state
+        return {**state.workload.status(), "queue": state.worker.queue_size(),
+                "summaries_queue": state.summarizer.queue_size() if state.summarizer else 0}
+
+    @app.get("/accuracy", response_class=HTMLResponse)
+    def accuracy_page():
+        return webapp.page("accuracy.html")
+
+    @app.get("/api/accuracy")
+    def accuracy_report(request: Request):
+        from .accuracy import report
+        return report(request.app.state.db, config.faster_whisper.word_timestamps)
+
+    @app.post("/api/accuracy/{call_id}/{verdict}")
+    def accuracy_feedback(request: Request, call_id: int, verdict: str):
+        if verdict not in ("better", "worse", "same", "clear"):
+            raise HTTPException(400, "Unknown rating")
+        if not request.app.state.db.rate_second_look(call_id, verdict):
+            raise HTTPException(409, "Second Look change is no longer available")
+        return {"ok": True}
 
     @app.get("/dashboard", response_class=HTMLResponse)
     def dashboard_page():

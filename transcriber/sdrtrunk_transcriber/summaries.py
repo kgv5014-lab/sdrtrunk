@@ -16,6 +16,7 @@ from datetime import datetime
 import requests
 
 from .config import Config
+from .scheduling import background_slot
 from .db import Database
 from .progress import Progress
 
@@ -202,6 +203,7 @@ class OllamaClient:
 class Summarizer:
     def __init__(self, config: Config, db: Database, session=None):
         self.config = config
+        self.workload = None  # Shared admission policy attached by the server before start().
         self.settings = config.summaries
         self.db = db
         self.client = OllamaClient(self.settings.url, self.settings.model, self.settings.timeout_s,
@@ -277,7 +279,7 @@ class Summarizer:
             self._pending.setdefault((kind, ref_id), time.monotonic() + delay_s)
             self._cond.notify()
 
-    def _next(self) -> tuple[str, int] | None:
+    def _next(self) -> tuple[tuple[str, int], float] | None:
         with self._cond:
             while not self._stopping:
                 now = time.monotonic()
@@ -285,23 +287,32 @@ class Summarizer:
                 if due:
                     # Incidents before single calls, oldest first.
                     key = min(due, key=lambda k: (k[0] != "incident", self._pending[k]))
-                    del self._pending[key]
+                    due_at = self._pending.pop(key)
                     self._busy += 1
-                    return key
+                    return key, due_at
                 self._cond.wait(min(self._pending.values()) - now if self._pending else None)
             return None
 
     def _run(self):
         while True:
-            key = self._next()
-            if key is None:
+            pending = self._next()
+            if pending is None:
                 return
+            key, due_at = pending
             kind, ref_id = key
             try:
-                if kind == "incident":
-                    self.summarize_incident(ref_id)
-                else:
-                    self.summarize_call(ref_id)
+                with background_slot(self.workload, "summaries") as admitted:
+                    if not admitted:
+                        # Keep the original due time and leave progress untouched. A busy incident
+                        # may have been scheduled again in the short gap since _next().
+                        with self._cond:
+                            self._pending[key] = due_at
+                            self._cond.wait_for(lambda: self._stopping, timeout=1.0)
+                        continue
+                    if kind == "incident":
+                        self.summarize_incident(ref_id)
+                    else:
+                        self.summarize_call(ref_id)
                 self._set_reachable(True)
                 self.progress.step(BACKLOG_JOB, key)
             except requests.ConnectionError:

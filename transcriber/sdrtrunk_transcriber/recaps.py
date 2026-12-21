@@ -20,6 +20,7 @@ import requests
 
 from .aircraft import decide_kind, incident_helicopters
 from .config import Config
+from .scheduling import background_slot
 from .db import Database
 from .incidents import distance_m, services_of
 from .summaries import SYSTEM, NotReady, OllamaClient, clip_words
@@ -114,6 +115,7 @@ def next_slot(times: list[tuple[int, int]], now: float) -> float:
 class RecapMaker:
     def __init__(self, config: Config, db: Database, alerter=None, session=None):
         self.config = config
+        self.workload = None  # Shared admission policy attached by the server before start().
         self.settings = config.recaps
         self.db = db
         self.alerter = alerter
@@ -169,7 +171,11 @@ class RecapMaker:
         slot = last_slot(self.times, now - SETTLE_S)
         if now - slot > CATCH_UP_S or self.db.recap_for_slot(slot):
             return None
-        return self.make(slot - self.settings.hours * 3600, slot, kind="scheduled", alert=True)
+        # _run checks the slot again at least once a minute within the normal catch-up window.
+        with background_slot(self.workload, "recaps") as admitted:
+            if not admitted:
+                return None
+            return self.make(slot - self.settings.hours * 3600, slot, kind="scheduled", alert=True)
 
     # ---- making one
 

@@ -119,6 +119,7 @@ class FasterWhisperConfig:
     vad_min_silence_ms: int = 300
     # Where downloaded models are cached; empty = the Hugging Face default.
     download_root: str = ""
+    word_timestamps: bool = False
 
 
 @dataclass
@@ -548,6 +549,17 @@ class WatchdogConfig:
 
 
 @dataclass
+class WorkloadConfig:
+    enabled: bool = True
+    gpu: bool = True
+    log_path: str = ""
+    cpu_percent: int = 90
+    gpu_percent: int = 95
+    min_free_mb: int = 1024
+    min_vram_mb: int = 512
+
+
+@dataclass
 class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
@@ -577,6 +589,7 @@ class Config:
     pc_speakers: PcSpeakersConfig = field(default_factory=PcSpeakersConfig)
     channels: ChannelsConfig = field(default_factory=ChannelsConfig)
     base_dir: Path = Path(".")
+    workload: WorkloadConfig = field(default_factory=WorkloadConfig)
 
     @property
     def data_path(self) -> Path:

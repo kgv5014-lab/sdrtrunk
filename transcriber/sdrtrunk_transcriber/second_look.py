@@ -44,6 +44,7 @@ from pathlib import Path
 
 from . import audio, selfcheck
 from .config import Config
+from .scheduling import background_slot
 from .hints import place_names, unit_names
 from .summaries import OllamaClient
 from .worker import PROMPT_LIMIT, prompt_terms
@@ -236,6 +237,7 @@ STATE_WORDS = {
 class SecondLook:
     def __init__(self, config: Config, db, worker, session=None, clock=time.time):
         self.config = config
+        self.workload = None  # Shared admission policy attached by the server before start().
         self.settings = config.second_look
         self.db = db
         self.worker = worker
@@ -551,6 +553,8 @@ class SecondLook:
             return False
         if self._looking and (not self.is_on() or self.paused_until() is not None):
             return False
+        if self.workload is not None and self.workload.enabled and self.workload.defer("second_look"):
+            return False
         return self.worker.idle() and time.monotonic() - self.worker.last_call_at >= self.settings.quiet_seconds
 
     def _candidates(self, now: float, count: int) -> list[int]:
@@ -587,6 +591,12 @@ class SecondLook:
             return self._stepped("unusable", "can't run")
         if not self.may_go():
             return self._stepped("waiting")
+        with background_slot(self.workload, "second_look") as admitted:
+            if not admitted:
+                return self._stepped("waiting")
+            return self._try_candidate(now)
+
+    def _try_candidate(self, now: float) -> str:
         ids = self._candidates(now, 1)
         if not ids:
             return self._stepped("none left", "no calls left")
@@ -728,6 +738,9 @@ class SecondLook:
                 options.append(t)
         picked, reason = None, None
         if options:
+            # A live call or new pressure during the final Whisper try must not start a new Ollama job.
+            if self._looking and self.ollama is not None and not self.may_go():
+                return {"call_id": call_id, "paused": True, "changed": False}
             before = [c for c in around if c["call_time"] <= call["call_time"]][-s.context_calls:]
             after = [c for c in around if c["call_time"] > call["call_time"]][:s.context_calls]
             picked, reason = self._ask(call, [current["text"]] + [t["text"] for t in options], before, after)

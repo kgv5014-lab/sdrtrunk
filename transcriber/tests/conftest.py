@@ -192,3 +192,9 @@ def network_guard(request):
         found = "; ".join(GUARD.blocked)
         GUARD.blocked.clear()
         pytest.fail(f"the test tried to reach the network (blocked): {found}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def no_live_monitor(monkeypatch):
+    from sdrtrunk_transcriber.workload import Workload
+    monkeypatch.setattr(Workload, "start", lambda self: None)

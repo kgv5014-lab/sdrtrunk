@@ -37,17 +37,33 @@ article p,article small{grid-column:1/-1}
 .dense article{padding:8px 0;gap:2px}.dense article p{font-size:13px}
 #result{margin:10px 0}
 @media(max-width:620px){article{display:flex;flex-direction:column}section{padding:12px}.metrics{grid-template-columns:1fr 1fr}.metric b{font-size:18px}}
+#system{border-top:2px solid #8ec7ff}
+#review{border-top:2px solid #bda7ff}
+#system .metrics{grid-template-columns:repeat(auto-fit,minmax(min(100%,152px),1fr))}
+#system .metric{align-content:start}
+#system .metric b{font-size:18px}
+#pressure,#reviewLine,#reviewNote{margin:9px 0;font-size:14px}
+#review .links{margin-top:12px}
+#runNow{background:#8ec7ff;color:#0c1622;font-weight:650}
+progress{width:100%;height:9px;margin-top:8px;accent-color:#5dceb9}
+#review progress{accent-color:#bda7ff}
+#reviewStats{display:flex;flex-wrap:wrap;gap:8px 24px;color:#aab9cc;font-size:14px}
+#reviewStats b{font-size:17px;color:var(--fg)}
+#panels [hidden]{display:none!important}
+#roads #tabs{display:grid!important}
 </style>
 </head>
 <body>
 <main>
 <div class="row"><h1>Dashboard</h1><div class="links"><small id="stamp" role="status"></small><button id="refresh">Refresh</button></div></div>
-<nav aria-label="Shortcuts"><a href="map">Incident map</a><a href="cameras">Traffic cameras</a><a href="./">Calls</a><a href="listen">Listen live</a></nav>
+<nav aria-label="Shortcuts"><a href="map">Incident map</a><a href="cameras">Traffic cameras</a><a href="./">Calls</a><a href="listen">Listen live</a><a href="accuracy">Accuracy review</a></nav>
 <details><summary>Customize dashboard</summary>
 <div class="row">
-<label>Show first <select id="order"><option value="summary">Radio</option><option value="roads">Traffic</option></select></label>
+<label>Show first <select id="order"><option value="summary">Radio</option><option value="roads">Traffic</option><option value="system">System health</option><option value="review">Second Look</option></select></label>
 <label><input id="radio" type="checkbox">Radio panel</label>
 <label><input id="traffic" type="checkbox">Traffic panel</label>
+<label><input id="health" type="checkbox">System health</label>
+<label><input id="look" type="checkbox">Second Look</label>
 <label><input id="dense" type="checkbox">Compact rows</label>
 <label><input id="slow" type="checkbox">Low power</label>
 <button id="reset">Reset</button>
@@ -59,6 +75,24 @@ article p,article small{grid-column:1/-1}
 <div class="row"><h2>Radio activity</h2><small id="state"></small></div>
 <div class="metrics" id="stats"></div>
 <div id="calls"></div>
+</section>
+<section id="system">
+<div class="row"><h2>System health</h2><small id="mode"></small></div>
+<p id="pressure"></p><div class="metrics" id="gauges"></div>
+<small id="sample"></small>
+</section>
+<section id="review">
+<div class="row"><h2>Second Look</h2><small id="schedule"></small></div>
+<p id="reviewLine" role="status">Checking Second Look…</p>
+<div id="reviewStats"></div>
+<progress id="budget" hidden aria-label="Nightly call allowance used"></progress>
+<div class="links">
+<button id="runNow" hidden>Run now</button>
+<button id="hold" hidden>Pause tonight</button>
+<button id="power" hidden>Turn on</button>
+<a href="accuracy">Review transcripts →</a>
+</div>
+<p class="bad" id="reviewNote" role="alert"></p>
 </section>
 <section id="roads">
 <div class="row"><h2>PennDOT traffic</h2><small id="source"></small></div>
@@ -80,7 +114,7 @@ article p,article small{grid-column:1/-1}
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const defaults = {order:'summary',radio:true,traffic:true,dense:false,slow:false,query:'',county:'',closed:false,hazmat:false,tab:'events'};
+const defaults = {order:'summary',radio:true,traffic:true,health:true,look:true,dense:false,slow:false,query:'',county:'',closed:false,hazmat:false,tab:'events'};
 const groups = {events:'Live events',planned:'Planned',winter:'Winter roads'};
 const key = 'dashboard.layout.v1';
 let prefs = {...defaults};
@@ -89,7 +123,12 @@ try {
   for (const k of Object.keys(defaults)) if (typeof saved?.[k] === typeof defaults[k]) prefs[k] = saved[k];
 } catch {}
 if (!Object.keys(groups).includes(prefs.tab)) prefs.tab='events';
-if (!prefs.radio && !prefs.traffic) prefs.radio=true;
+const panelMap={radio:'summary',traffic:'roads',health:'system',look:'review'};
+function ensurePanel(){
+  if(!Object.keys(panelMap).some(id=>prefs[id])) prefs.radio=true;
+  if(!Object.values(panelMap).includes(prefs.order)) prefs.order='summary';
+}
+ensurePanel();
 function save(){
   try { localStorage.setItem(key, JSON.stringify(prefs)); }
   catch { $('save').textContent='Storage unavailable. Changes last until this page closes.'; }
@@ -109,6 +148,96 @@ function when(epoch){
   return epoch ? new Date(epoch*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '';
 }
 let roads=null, limit=20, busy=false, next=0;
+function percent(n){
+  return Number.isFinite(n) ? Math.round(n)+'%' : '—';
+}
+function gauge(title,label,value,caption){
+  const box=metric(title,label);
+  if(Number.isFinite(value)){
+    const bar=node('progress','');
+    bar.max=100;
+    bar.value=Math.min(100,Math.max(0,value));
+    bar.setAttribute('aria-label',title);
+    box.append(bar);
+  }
+  if(caption) box.append(node('small',caption));
+  return box;
+}
+function drawHealth(h){
+  $('gauges').replaceChildren();
+  $('sample').textContent='';
+  $('mode').textContent=!h?'Monitor unavailable':!h.enabled?'Adaptive mode off':
+    h.deferred?'Background work deferred':h.stale?'Awaiting fresh telemetry':'Adaptive mode on';
+  $('mode').className=!h || h.deferred || (h.enabled && h.stale)?'bad':h.enabled?'good':'quiet';
+  $('pressure').textContent=h?.reasons?.join(' · ') || '';
+  if(!h) return;
+  const ram=h.total_mb && Number.isFinite(h.free_mb) ? 100*(1-h.free_mb/h.total_mb) : null;
+  const free=Number.isFinite(h.free_mb)?(h.free_mb/1024).toFixed(1)+' GiB available':'';
+  $('gauges').append(gauge('CPU',percent(h.cpu_percent),h.cpu_percent),
+    gauge('RAM used',percent(ram),ram,free));
+  for(const g of h.gpus || []){
+    const mem=Number.isFinite(g.used_mb) && g.total_mb ? g.used_mb+' / '+g.total_mb+' MiB VRAM':'';
+    $('gauges').append(gauge('GPU '+g.index+' · '+g.name,percent(g.percent),g.percent,mem));
+  }
+  const loss=Number.isFinite(h.drops_ms)?h.drops_ms+' ms':'—';
+  $('gauges').append(gauge('Estimated loss',loss,null,'Reported in last 60 s'),
+    gauge('Queue drops',h.queue_drops ?? '—',null,'Reported in last 60 s'),
+    gauge('Waiting calls',h.queue ?? '—',null,'Summaries waiting · '+(h.summaries_queue ?? '—')));
+  $('sample').textContent=[h.sampled_at?(h.stale?'Stale sample · ':'Sampled ')+when(h.sampled_at):'Waiting for first sample',
+    !h.gpus?.length?'GPU readings unavailable':'',!h.log_available?'Radio log unavailable':''].filter(Boolean).join(' · ');
+}
+let changing=false,revision=0;
+const actions=['runNow','hold','power'];
+function drawLook(s){
+  const ready=!!s?.available;
+  $('reviewLine').textContent=s?.line || 'Second Look status unavailable. Refresh to retry.';
+  $('schedule').textContent=s?.hours?'Nightly · '+s.hours:'';
+  $('reviewStats').replaceChildren();
+  const t=s?.tonight;
+  $('budget').hidden=!t?.most;
+  if(t){
+    if(t.most){
+      $('budget').max=t.most;
+      $('budget').value=t.looked;
+    }
+    for(const [label,number] of [['reviewed tonight',t.looked],['changed',t.changed],['nightly limit',t.most]]){
+      const item=node('span','');
+      item.append(node('b',number),' '+label);
+      $('reviewStats').append(item);
+    }
+  }
+  $('runNow').hidden=!ready || !s.can_run;
+  $('hold').hidden=!ready || !s.on;
+  $('hold').textContent=s?.paused_until?'Resume':'Pause tonight';
+  $('hold').value=s?.paused_until?'resume':'pause';
+  $('power').hidden=!ready;
+  $('power').textContent=s?.on?'Turn off':'Turn on';
+  $('power').value=s?.on?'off':'on';
+}
+async function changeLook(action){
+  if(changing) return;
+  changing=true;
+  revision++;
+  $('reviewNote').textContent='';
+  for(const id of actions) $(id).disabled=true;
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),12000);
+  try{
+    const r=await fetch('api/second-look/'+action,{method:'POST',signal:controller.signal});
+    const data=await r.json();
+    if(!r.ok) throw Error(data.detail || 'Request declined.');
+    drawLook(data);
+  }catch(e){
+    $('reviewNote').textContent='Could not confirm the change. '+e.message;
+    drawLook(await get('second-look'));
+  }finally{
+    clearTimeout(timeout);
+    changing=false;
+    for(const id of actions) $(id).disabled=false;
+  }
+}
+$('runNow').onclick=()=>changeLook('run');
+for(const id of ['hold','power']) $(id).onclick=()=>changeLook($(id).value);
 function drawRadio(status,calls){
   $('state').textContent = !status ? 'Status unavailable' : status.backend_ready ? 'Transcriber ready' : 'Transcriber starting';
   $('state').className=status?.backend_ready?'good':'bad';
@@ -192,11 +321,17 @@ async function get(path){
   finally{clearTimeout(timeout);}
 }
 async function refresh(){
-  if(busy) return;
+  if(busy || document.hidden || (window.pageSeen && !window.pageSeen())) return;
   busy=true;
   $('refresh').disabled=true;
   try{
-    const [status,calls,traffic]=await Promise.all([prefs.radio?get('status'):null,prefs.radio?get('calls?limit=3'):null,prefs.traffic?get('traffic?include_cameras=false'):null]);
+    const token=changing ? -1 : revision;
+    const [status,calls,traffic,health,look]=await Promise.all([
+      prefs.radio?get('status'):null,prefs.radio?get('calls?limit=3'):null,
+      prefs.traffic?get('traffic?include_cameras=false'):null,prefs.health?get('health'):null,
+      prefs.look && !changing?get('second-look'):null]);
+    if(prefs.health) drawHealth(health);
+    if(prefs.look && !changing && revision===token && look!==undefined) drawLook(look);
     if(prefs.radio) drawRadio(status,calls);
     if(prefs.traffic){
       offline=!traffic;
@@ -211,9 +346,10 @@ async function refresh(){
   }
 }
 function layout(){
-  $('summary').hidden=!prefs.radio;
-  $('roads').hidden=!prefs.traffic;
-  $('summary').style.order=prefs.order==='summary'?-1:1;
+  for(const [id,panel] of Object.entries(panelMap)){
+    $(panel).hidden=!prefs[id];
+    $(panel).style.order=prefs.order===panel?-1:0;
+  }
   document.body.classList.toggle('dense',prefs.dense);
   for(const id of Object.keys(defaults)){
     if(id==='tab') continue;
@@ -222,12 +358,12 @@ function layout(){
     input[prop]=prefs[id];
     input.oninput=()=>{
       prefs[id]=input[prop];
-      if(!prefs.radio&&!prefs.traffic) prefs[id==='radio'?'traffic':'radio']=true;
+      ensurePanel();
       save();
       if(['query','county','closed','hazmat'].includes(id)){limit=20;drawRows();return;}
       layout();
       if(id==='slow') next=Date.now()+(prefs.slow?120000:30000);
-      if(id==='radio'||id==='traffic') refresh();
+      if(id in panelMap) refresh();
     };
   }
 }

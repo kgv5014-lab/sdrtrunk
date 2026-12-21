@@ -138,9 +138,20 @@ arrived after the user opened Bark; the next real alert (13:32 Structure fire) a
 Apple registration had gone stale until the app was opened. README now says to open Bark if this happens again;
 T31 logs Bark's answer for every alert.
 
+## Deployed 2026-12-20 ~23:20 (master 7d62839c)
+
+The user ran the updater after Codex's two commits (24fc8e4d, 7d62839c; see C1 on the board). Live since then: T31
+(Bark and ntfy answers logged per alert) and Codex's changes (upload retry and duplicate handling rework, diagnostics
+retention, aviation mute ordering, alert logging, 32 RTL USB transfers per tuner, retune recovery, dispatcher reuse,
+background learned-hint refresh, faster audio cleanup).
+
+Found 2026-12-20 in the T23 GC log: 46 safepoint stops over 0.5 s (up to 5.3 s, nearly all time-to-safepoint) on
+2026-12-20, almost all while builds or test suites ran (17:05-18:31, 22:42-23:15); one overnight. Builds and tests on
+this PC starve SDRTrunk's threads and are a likely cause of sample drops. The user chose not to act on it for now.
+
 ## Merged, not yet deployed
 
-- T31 (2026-12-20): every phone alert logs what Bark and ntfy.sh answered (transcriber.log, 'Phone alerts:').
+- T32 (2026-12-20): second look controls from the tray and the call log, without a restart.
 
 ## Fixed 2026-12-15 (T10)
 
@@ -149,11 +160,10 @@ Dec 15 16:06). The live map is still re-placing ~470,000 calls from the 16:06 re
 
 ## Test baseline
 
-- **Transcriber** (master a63c1ce5, 2026-12-19, live system running, BelowNormal): 936 tests, 936 passed, 0
-  failed, 60 s. Before: cbeeb000 (+ T22, T29): 929; + T22b: 877; master + T18 (2026-12-17): 810 in 1011 s (PC busy);
+- **Transcriber** (master 7d62839c + T32, 2026-12-20, BelowNormal, PC loaded by another test run): 976 tests, 975
+  passed; test_map_rebuild's second-request test timed out (passes alone 3 of 3). Before: a63c1ce5: 936 passed in 60 s. Before: cbeeb000 (+ T22, T29): 929; + T22b: 877; master + T18 (2026-12-17): 810 in 1011 s (PC busy);
   master + T5 + T6 (9c5bb8c2): 803 passed in 176 s. Before: 780 passed in 96 s on 28470365 with the live system stopped. With the live system running expect about 5 minutes (40-50 minutes when the PC is
   out of memory). Timing tests that wait for the worker (`wait_idle`, 30 s) can fail when the PC is starved;
   re-run them alone before calling them real.
-- **Java** (master a63c1ce5: + T19, T23, T24, T25, 2026-12-19, live system running, BelowNormal): `gradlew.bat test
-  --no-daemon --max-workers=3`: 1892 tests in 358 classes, 0 failed, 20 skipped, 6.8 minutes; the watchdog logged
-  nothing during the run (T26). Before: master + T16 (2026-12-17): 1862 tests, 0 failed, 20 skipped.
+- **Java** (master 7d62839c + T32, 2026-12-20, live system running, BelowNormal): 1897 tests, 0 failed, 20 skipped,
+  10.4 minutes. Before: a63c1ce5 (+ T19, T23, T24, T25): 1892 tests in 6.8 minutes. Before: master + T16 (2026-12-17): 1862 tests, 0 failed, 20 skipped.

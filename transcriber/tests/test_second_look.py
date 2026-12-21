@@ -452,6 +452,7 @@ def night_clock(hour=2):
 
 def test_run_once_only_in_the_window(setup):
     config, db, worker, backend, call_id = setup
+    config.second_look.enabled = True
     config.second_look.min_age_minutes = 0
     config.second_look.max_age_hours = 100
     day = night_clock(14)
@@ -467,6 +468,7 @@ def test_run_once_only_in_the_window(setup):
 
 def test_max_calls_a_night(setup):
     config, db, worker, backend, call_id = setup
+    config.second_look.enabled = True
     config.second_look.min_age_minutes = 0
     config.second_look.max_age_hours = 100
     config.second_look.max_calls = 0
@@ -477,6 +479,7 @@ def test_max_calls_a_night(setup):
 
 def test_gives_way_to_live_calls(setup):
     config, db, worker, backend, call_id = setup
+    config.second_look.enabled = True
     config.second_look.min_age_minutes = 0
     config.second_look.max_age_hours = 100
     night = night_clock(2)
@@ -568,6 +571,7 @@ def test_needs_the_self_check_and_careful_retries(tmp_path, placebook, codebook)
         config = Config()
         config.base_dir = folder
         config.self_check.enabled = self_check
+        config.second_look.enabled = True
         config.second_look.min_age_minutes = 0
         config.second_look.max_age_hours = 100
         (config.data_path / "calls").mkdir(parents=True)
@@ -723,9 +727,25 @@ def server_config(tmp_path, enabled: bool) -> Config:
 
 
 def test_off_by_default_in_the_server(tmp_path):
+    """Off in config.toml it is still there (its loop idle), so the tray and the call log can switch it on."""
     config = server_config(tmp_path, enabled=False)
     with TestClient(create_app(config, backend_factory=lambda _c: Hindsight())) as client:
+        look = client.app.state.second_look
+        assert look is not None and look._thread.is_alive()
+        status = client.get("/api/second-look").json()
+        assert (status["on"], status["why"], status["state"]) == (False, "config", "off")
+    assert not look._thread.is_alive()
+
+
+def test_not_there_without_the_self_check(tmp_path):
+    config = server_config(tmp_path, enabled=True)
+    config.self_check.enabled = False
+    with TestClient(create_app(config, backend_factory=lambda _c: Hindsight())) as client:
         assert client.app.state.second_look is None
+        status = client.get("/api/second-look").json()
+        assert status["available"] is False and not status["can_run"] and "self-check" in status["line"]
+        refused = client.post("/api/second-look/run")
+        assert refused.status_code == 409 and "self-check" in refused.json()["detail"]
 
 
 def test_on_in_the_server_starts_and_stops(tmp_path):

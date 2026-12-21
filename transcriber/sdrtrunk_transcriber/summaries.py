@@ -210,6 +210,11 @@ class Summarizer:
                                    self.settings.keep_alive, session, self.settings.num_ctx)
         # (kind, id) -> when it is due (time.monotonic()).
         self._pending: dict[tuple[str, int], float] = {}
+        self._queued_at = {}
+        self._finished = {}  # monotonic seconds -> jobs cleared in the last five minutes
+        self._started_at = time.monotonic()
+        self._paused_at = None
+        self._paused_s = 0.0
         self._busy = 0
         self._cond = threading.Condition()
         self._stopping = False
@@ -260,6 +265,32 @@ class Summarizer:
         with self._cond:
             return len(self._pending)
 
+    def _end_pause(self, now):
+        if self._paused_at is not None:
+            self._paused_s += now - self._paused_at
+            self._paused_at = None
+
+    def _record_done(self, now):
+        second = int(now)
+        self._finished[second] = self._finished.get(second, 0) + 1
+        while self._finished and next(iter(self._finished)) <= second - 300:
+            del self._finished[next(iter(self._finished))]
+
+    def queue_stats(self):
+        with self._cond:
+            now = time.monotonic()
+            ready = sum(at <= now for at in self._pending.values())
+            age = now - min(self._queued_at.values(), default=now)
+            paused = self._paused_at is not None
+            held = self._paused_s + (now - self._paused_at if paused else 0)
+            done = sum(n for t, n in self._finished.items() if t > int(now) - 300)
+            span = min(300, now - self._started_at)
+            rate = done * 60 / span if span >= 10 else None
+            eta = round(ready * 60 / rate) if rate and ready and not paused else None
+            return dict(pending=len(self._pending), ready=ready, oldest_s=int(age), paused=paused,
+                        paused_s=int(held), jobs_per_min=round(rate, 2) if rate is not None else None,
+                        catchup_s=eta)
+
     def wait_idle(self, timeout: float = 30) -> bool:
         """Test helper: waits until nothing is waiting or being summarized."""
         deadline = time.monotonic() + timeout
@@ -272,14 +303,17 @@ class Summarizer:
 
     # ---- the worker thread
 
-    def _schedule(self, kind: str, ref_id: int, delay_s: float):
+    def _schedule(self, kind: str, ref_id: int, delay_s: float, queued_at=None):
         with self._cond:
             # Already waiting: keep the earlier time, so a busy incident still gets summarized. A call
             # that arrives meanwhile is picked up then, or schedules another pass afterwards.
-            self._pending.setdefault((kind, ref_id), time.monotonic() + delay_s)
+            now = time.monotonic()
+            self._pending.setdefault((kind, ref_id), now + delay_s)
+            key = (kind, ref_id)
+            self._queued_at[key] = min(self._queued_at.get(key, now), now if queued_at is None else queued_at)
             self._cond.notify()
 
-    def _next(self) -> tuple[tuple[str, int], float] | None:
+    def _next(self) -> tuple[tuple[str, int], float, float] | None:
         with self._cond:
             while not self._stopping:
                 now = time.monotonic()
@@ -289,7 +323,7 @@ class Summarizer:
                     key = min(due, key=lambda k: (k[0] != "incident", self._pending[k]))
                     due_at = self._pending.pop(key)
                     self._busy += 1
-                    return key, due_at
+                    return key, due_at, self._queued_at.pop(key)
                 self._cond.wait(min(self._pending.values()) - now if self._pending else None)
             return None
 
@@ -298,7 +332,7 @@ class Summarizer:
             pending = self._next()
             if pending is None:
                 return
-            key, due_at = pending
+            key, due_at, queued_at = pending
             kind, ref_id = key
             try:
                 with background_slot(self.workload, "summaries") as admitted:
@@ -307,23 +341,30 @@ class Summarizer:
                         # may have been scheduled again in the short gap since _next().
                         with self._cond:
                             self._pending[key] = due_at
+                            self._queued_at[key] = queued_at
+                            if self._paused_at is None:
+                                self._paused_at = time.monotonic()
                             self._cond.wait_for(lambda: self._stopping, timeout=1.0)
                         continue
+                    with self._cond:
+                        self._end_pause(time.monotonic())
                     if kind == "incident":
                         self.summarize_incident(ref_id)
                     else:
                         self.summarize_call(ref_id)
+                with self._cond:
+                    self._record_done(time.monotonic())
                 self._set_reachable(True)
                 self.progress.step(BACKLOG_JOB, key)
             except requests.ConnectionError:
                 self._set_reachable(False, f"Ollama is not reachable at {self.settings.url}; is start-ollama.bat running?")
-                self._schedule(kind, ref_id, RETRY_S)
+                self._schedule(kind, ref_id, RETRY_S, queued_at)
             except requests.Timeout:
                 self._set_reachable(False, f"Ollama took longer than {self.settings.timeout_s:.0f} s; is it on the GPU?")
-                self._schedule(kind, ref_id, RETRY_S)
+                self._schedule(kind, ref_id, RETRY_S, queued_at)
             except NotReady as e:
                 self._set_reachable(False, str(e))
-                self._schedule(kind, ref_id, RETRY_S)
+                self._schedule(kind, ref_id, RETRY_S, queued_at)
             except Exception as e:
                 self.last_error = str(e)[:300]
                 log.warning("Summaries: %s %d failed: %s", kind, ref_id, e)

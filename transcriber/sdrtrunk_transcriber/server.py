@@ -674,8 +674,9 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
     @app.get("/api/health")
     def health_status(request: Request):
         state = request.app.state
+        stats = state.summarizer.queue_stats() if state.summarizer else None
         return {**state.workload.status(), "queue": state.worker.queue_size(),
-                "summaries_queue": state.summarizer.queue_size() if state.summarizer else 0}
+                "summaries_queue": stats["pending"] if stats else 0, "summary_stats": stats}
 
     @app.get("/accuracy", response_class=HTMLResponse)
     def accuracy_page():

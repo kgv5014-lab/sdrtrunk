@@ -1209,6 +1209,22 @@ gate. Set enabled = false in [workload] to restore previous scheduling. Set gpu 
 sampling. Neither control reassigns the cards. The service checks for radio warnings in the recent tail
 of sdrtrunk_app.log. Set log_path to the file if automatic detection fails.
 
+Summaries may proceed after a single warning reporting less than 100 ms of loss in the last
+60 seconds when all other checks pass. Two warnings or one report of 100 ms or more still pause
+them. Second Look and scheduled recaps still defer for any loss warning.
+
+**Summary queue** separates work ready now from scheduled jobs, including incident delays and retries.
+Oldest pending includes both. Jobs/min tracks queue entries cleared over up to five minutes, including
+short calls skipped without model inference. The estimate covers ready work assuming no new arrivals.
+A dash means there is no usable rate or no ready work. Paused time counts waits for admission or a
+shared background slot while work is due, accumulated since service start.
+
+**Recent tuner warnings** shows up to 12 warnings seen since startup. Loss is an estimate over the
+reported interval. Nearby CPU, free memory, monitor wake delay and Java GC pauses provide context
+for up to ten minutes. Windows can overlap. USB error counts cover the tuner report interval on
+supported controllers. Zero can also mean the driver has no counter. A dash means unavailable.
+These readings cannot identify a cause on their own.
+
 ### Accuracy review
 
 Click Accuracy review on Dashboard or open /accuracy. Refresh reads up to 1,500 recent completed calls

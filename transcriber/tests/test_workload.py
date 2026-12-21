@@ -76,3 +76,43 @@ def test_cpu_and_memory_without_gpu(tmp_path, monkeypatch):
     m._sample()
     assert m.status()["reasons"] == ["Low available RAM"]
     assert m.stop()
+
+
+def test_minor_loss_exception_and_bounded_diagnostics(tmp_path, monkeypatch):
+    m = monitor(tmp_path)
+    now = datetime(2026, 1, 1, 14, 10).timestamp()
+    monkeypatch.setattr(w.time, "time", lambda: now)
+    monkeypatch.setattr(w, "system_times", lambda: None)
+    monkeypatch.setattr(w, "memory", lambda: (2048, 8192))
+    monkeypatch.setattr(w, "gpu_stats", lambda: [])
+    monkeypatch.setattr(w, "gc_pauses", lambda _: [(now-15, 2.2), (now-310, 99)])
+    m._history.append((now-20, 77, 1800, 17))
+    line = ("20260101 140955.200 Tuner [Demo 1] is dropping samples (42 ms, 1%) "
+            "over the last 200 seconds. Longest buffer gap: 51 ms. USB error count delta: 3.\n")
+    path = tmp_path / "demo.log"
+    path.write_text(line)
+    m._sample()
+    m._sample()
+    assert not m.defer("summaries") and m.defer("second_look")
+    assert m.status()["loss_reports"] == [
+        dict(tuner="Demo 1", at=now-5, loss_ms=42, window_s=200, gap_ms=51, usb_errors=3,
+             cpu_peak=77, free_min_mb=1800, wake_lag_ms=17, gc_peak_ms=2.2)]
+    m.live_busy = lambda: True
+    assert m.defer("summaries")
+    m.live_busy = None
+    path.write_text(line + line.replace("Demo 1", "Demo 2"))
+    m._sample()
+    assert m.defer("summaries")
+    path.write_text(line.replace("42 ms", "100 ms"))
+    m._sample()
+    assert m.defer("summaries")
+    path.write_text(line + "20260101 140955.200 queue is full dropped [1] elements\n")
+    m._sample()
+    assert m.defer("summaries")
+
+
+def test_gc_tail_matches_completed_pauses(tmp_path):
+    path = tmp_path / "gc.log"
+    assert w.gc_pauses(path) == []
+    path.write_text("[bad] Pause 5ms\n[2026-01-01T00:00:00.000+0000][gc] GC(1) Pause Young 3.125ms\n")
+    assert w.gc_pauses(path) == [(1767225600, 3.125)]

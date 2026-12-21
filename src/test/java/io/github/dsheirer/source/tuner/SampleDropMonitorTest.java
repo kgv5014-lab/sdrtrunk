@@ -167,6 +167,23 @@ public class SampleDropMonitorTest
     }
 
     @Test
+    void usbCounterFollowsReportBoundariesAndRestarts()
+    {
+        long[] errors = {7};
+        SampleDropMonitor monitor = new SampleDropMonitor(() -> "test", () -> SAMPLE_RATE, () -> errors[0]);
+        monitor.process(BUFFER, 0);
+        errors[0] += 3;
+        assertEquals(3, monitor.takeUsbDelta());
+        assertEquals(0, monitor.takeUsbDelta());
+        errors[0] = 1;
+        assertEquals(0, monitor.takeUsbDelta());
+        errors[0] += 5;
+        monitor.reset();
+        monitor.process(BUFFER, 1);
+        assertEquals(0, monitor.takeUsbDelta());
+    }
+
+    @Test
     void deliveryGapIsSeparateFromLossAndResetsOnRestart()
     {
         SampleDropMonitor monitor = new SampleDropMonitor(() -> "test", () -> SAMPLE_RATE);

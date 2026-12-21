@@ -83,7 +83,7 @@ public abstract class TunerController implements Tunable, ISourceEventProcessor,
         mSourceEventListener = new SourceEventListenerToProcessorAdapter(this);
         mTunerFrequencyErrorManager = new TunerFrequencyErrorManager(this);
         mSampleDropMonitor = isSampleDropMonitorSupported() ? new SampleDropMonitor(this::getSampleDropMonitorTunerName,
-                this::getSampleRate) : null;
+                this::getSampleRate, this::getUsbErrorCount) : null;
     }
 
     /**

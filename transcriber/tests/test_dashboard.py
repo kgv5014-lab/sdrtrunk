@@ -103,3 +103,31 @@ async function fetch(url,opts){
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
     subprocess.run(["node"], input=(setup + js[:js.index("function layout()")] + test).encode(), check=True)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="optional headless JS check")
+def test_dashboard_queue_and_loss_render():
+    js = page("dashboard.html").split("<script>")[1].split("</script>")[0]
+    renderer = js[js.index("function node("):js.index("let changing=")]
+    harness = """
+const assert = require('node:assert/strict');
+const elements = {};
+function element(){
+  return {children: [], append(...items){this.children.push(...items)},
+    replaceChildren(){this.children=[]}, get childElementCount(){return this.children.length},
+    setAttribute(){}};
+}
+const document = {createElement: element};
+const $ = id => elements[id] ??= element();
+"""
+    checks = """
+drawHealth({enabled:true, summary_stats:{ready:2,pending:4,paused:true,paused_s:61,oldest_s:12,jobs_per_min:4},
+            loss_reports:[{at:1,tuner:'<test>',loss_ms:40}]});
+assert.equal(elements.summaryMetrics.childElementCount,5);
+assert.equal(elements.lossRows.childElementCount,1);
+assert.equal(elements.summaryMetrics.children[3].children[1].textContent,'Paused');
+drawHealth(null);
+assert.equal(elements.summaryMetrics.childElementCount,0);
+assert.equal(elements.lossRows.childElementCount,0);
+"""
+    subprocess.run(["node", "-"], input=harness + renderer + checks, encoding="utf8", check=True)

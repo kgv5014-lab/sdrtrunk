@@ -80,6 +80,13 @@ progress{width:100%;height:9px;margin-top:8px;accent-color:#5dceb9}
 <div class="row"><h2>System health</h2><small id="mode"></small></div>
 <p id="pressure"></p><div class="metrics" id="gauges"></div>
 <small id="sample"></small>
+<h3>Summary queue</h3>
+<div id="summaryMetrics" class="metrics"></div>
+<small id="summaryNote"></small>
+<details id="lossDetails"><summary>Recent tuner warnings</summary>
+<p>Last 12 reports since startup. Windows may overlap. Nearby readings cover up to 10 minutes.
+Wake delay measures the monitor timer. A dash means no matching reading.</p>
+<div id="lossRows" style="overflow-wrap:anywhere"></div></details>
 </section>
 <section id="review">
 <div class="row"><h2>Second Look</h2><small id="schedule"></small></div>
@@ -163,11 +170,46 @@ function gauge(title,label,value,caption){
   if(caption) box.append(node('small',caption));
   return box;
 }
+function elapsed(s){
+  if(!Number.isFinite(s)) return '—';
+  if(s<60) return s+' s';
+  return Math.floor(s/60)+'m '+(s%60)+'s';
+}
+function drawSummary(h){
+  const stats=h?.summary_stats, boxes=$('summaryMetrics');
+  boxes.replaceChildren();
+  $('summaryNote').textContent='';
+  if(stats){
+    boxes.append(gauge('Ready',stats.ready,null,(stats.pending-stats.ready)+' scheduled'),
+      gauge('Oldest pending',stats.pending?elapsed(stats.oldest_s):'—'),
+      gauge('Jobs/min',stats.jobs_per_min ?? '—',null,'Last 5 min · includes skips'),
+      gauge('Clear ready jobs',stats.paused?'Paused':elapsed(stats.catchup_s),null,'Assumes no arrivals'),
+      gauge('Time paused',elapsed(stats.paused_s),null,'Since startup'));
+    $('summaryNote').textContent=stats.paused?'Waiting for healthy load or a free background slot.':
+      h.minor_loss && h.enabled && !h.stale && h.reasons?.length===1 && h.reasons[0]==='Tuner sample loss'?
+      'One minor warning. Summaries remain eligible.':'';
+  }else $('summaryNote').textContent=h?'Summaries unavailable':'Waiting for health data';
+  const rows=$('lossRows');
+  rows.replaceChildren();
+  const reading=(x,unit='')=>Number.isFinite(x)?x+unit:'—';
+  for(const r of h?.loss_reports || []){
+    const row=node('p','');
+    row.append(node('strong',when(r.at)+' · '+r.tuner+' · '+r.loss_ms+' ms lost'),
+      node('br',''),node('small',[
+        'Window '+reading(r.window_s,' s'),'Longest gap '+reading(r.gap_ms,' ms'),
+        'USB errors '+reading(r.usb_errors),'Peak CPU '+reading(r.cpu_peak,'%'),
+        'Lowest free RAM '+reading(r.free_min_mb,' MiB'),'Wake delay '+reading(r.wake_lag_ms,' ms'),
+        'Longest GC pause '+reading(r.gc_peak_ms,' ms')].join(' · ')));
+    rows.append(row);
+  }
+  if(!rows.childElementCount) rows.textContent='No warnings collected.';
+}
 function drawHealth(h){
+  drawSummary(h);
   $('gauges').replaceChildren();
   $('sample').textContent='';
   $('mode').textContent=!h?'Monitor unavailable':!h.enabled?'Adaptive mode off':
-    h.deferred?'Background work deferred':h.stale?'Awaiting fresh telemetry':'Adaptive mode on';
+    h.deferred?'Background work limited':h.stale?'Awaiting fresh telemetry':'Adaptive mode on';
   $('mode').className=!h || h.deferred || (h.enabled && h.stale)?'bad':h.enabled?'good':'quiet';
   $('pressure').textContent=h?.reasons?.join(' · ') || '';
   if(!h) return;

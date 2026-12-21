@@ -363,3 +363,37 @@ def test_incident_outcome_is_asked_and_shown(tmp_path, ollama):
     item = {"id": incident_id}
     summaries.attach(db.summaries("incident", [incident_id]), item)
     assert item["outcome"] == "transported"
+
+
+def test_summary_health_distinguishes_scheduled_and_ready(tmp_path, monkeypatch):
+    from sdrtrunk_transcriber import summaries
+    now = 1000.0
+    monkeypatch.setattr(summaries.time, "monotonic", lambda: now)
+    worker = Summarizer(make_config(tmp_path, delay_s=20), None)
+    worker.incident_changed(1)
+    now += 5
+    worker.incident_changed(1)
+    worker.call_done(2)
+    assert worker.queue_stats()["oldest_s"] == 5
+    assert worker.queue_stats()["ready"] == 1
+    worker._paused_at = now
+    now += 15
+    assert worker.queue_stats()["paused_s"] == 15
+    assert worker.queue_stats()["catchup_s"] is None
+    worker._end_pause(now)
+    worker._record_done(now)
+    assert worker.queue_stats() == dict(pending=2, ready=2, oldest_s=20, paused=False,
+                                        paused_s=15, jobs_per_min=3, catchup_s=40)
+    now += 301
+    assert worker.queue_stats()["jobs_per_min"] == 0
+    assert worker.queue_stats()["catchup_s"] is None
+
+
+def test_retry_preserves_age_and_excludes_scheduled_work_from_eta(tmp_path, monkeypatch):
+    from sdrtrunk_transcriber import summaries
+    monkeypatch.setattr(summaries.time, "monotonic", lambda: 200.0)
+    worker = Summarizer(make_config(tmp_path), None)
+    worker._schedule("call", 1, 60, queued_at=105.0)
+    assert worker.queue_stats()["oldest_s"] == 95
+    assert worker.queue_stats()["ready"] == 0
+    assert worker.queue_stats()["catchup_s"] is None

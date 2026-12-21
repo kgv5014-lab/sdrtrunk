@@ -21,6 +21,7 @@ package io.github.dsheirer.source.tuner;
 
 import java.text.DecimalFormat;
 import java.util.function.DoubleSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +49,8 @@ public class SampleDropMonitor
 {
     private static final Logger LOG = LoggerFactory.getLogger(SampleDropMonitor.class);
     private long mLongestGapNanos;
+    private final LongSupplier mUsbErrors;
+    private long mUsbBaseline;
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
     //Evaluation window
     static final long WINDOW_NANOS = 5 * NANOS_PER_SECOND;
@@ -85,6 +88,12 @@ public class SampleDropMonitor
      */
     public SampleDropMonitor(Supplier<String> tunerNameSupplier, DoubleSupplier sampleRateSupplier)
     {
+        this(tunerNameSupplier, sampleRateSupplier, () -> 0L);
+    }
+
+    SampleDropMonitor(Supplier<String> tunerNameSupplier, DoubleSupplier sampleRateSupplier, LongSupplier usbErrors)
+    {
+        mUsbErrors = usbErrors;
         mTunerNameSupplier = tunerNameSupplier;
         mSampleRateSupplier = sampleRateSupplier;
     }
@@ -162,6 +171,15 @@ public class SampleDropMonitor
         }
     }
 
+    // Read only at restart and report boundaries, never on the normal buffer path.
+    long takeUsbDelta()
+    {
+        long current = mUsbErrors.getAsLong();
+        long delta = Math.max(0L, current - mUsbBaseline);
+        mUsbBaseline = current;
+        return delta;
+    }
+
     /**
      * Restarts detection.  The buffer at the restart time starts the window and isn't counted, since its samples were
      * produced before the window start.
@@ -169,6 +187,7 @@ public class SampleDropMonitor
     private void restart(long now)
     {
         mLongestGapNanos = 0;
+        mUsbBaseline = mUsbErrors.getAsLong();
         mStarted = true;
         mWindowStart = now;
         mLastBuffer = now;
@@ -227,7 +246,8 @@ public class SampleDropMonitor
                     (long)mUnreportedDroppedSamples + "] samples (" + Math.round(milliseconds) + " ms, " +
                     new DecimalFormat("0.00").format(percent) + "% of the sample stream) were lost over the last " +
                     Math.round(period) + " seconds. Longest buffer gap: " +
-                    Math.round(mLongestGapNanos / 1e6) + " ms. The USB bus or the computer isn't keeping up with the tuner's " +
+                    Math.round(mLongestGapNanos / 1e6) + " ms. USB error count delta: " +
+                    takeUsbDelta() + ". The USB bus or the computer isn't keeping up with the tuner's " +
                     "sample rate.  Dropped samples cause decoders to lose sync and cause choppy audio.  Try a " +
                     "different USB port or USB controller, avoid USB hubs and extension cables, don't share the USB " +
                     "controller with other tuners, or lower the tuner sample rate.");

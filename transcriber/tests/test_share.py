@@ -177,3 +177,30 @@ def test_one_app_page_and_its_files(make_client):
         assert client.get("/app-theme.css").headers["content-type"].startswith("text/css")
         assert client.get("/app-icon-180.png").content[:4] == b"\x89PNG"
         assert client.get("/manifest.webmanifest").json()["start_url"] == "app"
+
+
+def test_traffic_dashboard_is_private_even_for_signed_in_guests(make_client, tmp_path):
+    from types import SimpleNamespace
+    client, _ = make_client()
+    data = tmp_path / "data"
+    share.set_password(data, PASSWORD)
+    with client:
+        guest = gate_client(client, data)
+        prefix = f"/g/{share.read_path(data)}"
+        sign_in(guest, prefix)
+        for page in ("/cameras", "/dashboard"):
+            response = client.get(page)
+            assert response.status_code == 200 and "app-frame.js" in response.text
+            assert guest.get(prefix + page).status_code == 404
+        client.app.state.traffic = SimpleNamespace(
+            events=lambda: [{"id": "private"}], public_events=lambda: [{"id": "public"}],
+            cameras=lambda: [{"id": 101}], updated=123, error="internal",
+            additional=lambda: {"planned": [{"id": "private"}], "winter": [], "source": "RCRS"})
+        assert client.get("/api/traffic/cameras").json() == {"enabled": True, "cameras": [{"id": 101}]}
+        assert guest.get(prefix + "/api/traffic/cameras").status_code == 404
+        assert client.get("/api/traffic?include_cameras=false").json()["cameras"] == []
+        assert client.get("/api/traffic").json()["source"] == "RCRS"
+        response = guest.get(prefix + "/api/traffic?guest=false")
+        assert response.json()["events"] == [{"id": "public"}]
+        assert response.json()["cameras"] == [{"id": 101}]
+        assert all(x not in response.text for x in ("private", "internal", "RCRS", "planned"))

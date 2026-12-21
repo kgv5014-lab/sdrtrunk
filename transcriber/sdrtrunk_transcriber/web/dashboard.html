@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard · SDRTrunk Plus</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1250px;margin:auto;padding:24px clamp(12px,3vw,40px)}
+.row,nav,.filters,.links{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.row{justify-content:space-between}
+h1,h2,p{margin:0} h1{font-size:26px;letter-spacing:-.7px} h2{font-size:17px}
+small,.quiet,label{color:#aab9cc}small{font-size:13px}
+a{color:#8ec7ff;text-decoration:none} a:hover{text-decoration:underline}
+button,input,select{font:inherit;max-width:100%;background:#202a38;border:1px solid #37465b;color:inherit;padding:8px 12px}
+button,select,summary{cursor:pointer}
+button[aria-pressed=true]{border-color:#58c8be;background:#123638;color:#b3fff7}
+button:disabled{opacity:.55;cursor:wait}
+details{margin:18px 0;padding:12px 16px;background:var(--card);border-radius:10px}
+summary{font-weight:600}details .row{margin-top:14px}
+label{display:inline-flex;align-items:center;gap:6px}
+input[type=checkbox]{width:18px;height:18px;accent-color:#58c8be}
+#panels{display:flex;flex-direction:column;gap:18px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;overflow-wrap:anywhere}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;margin-top:12px}
+.metric{display:grid;text-align:left;background:#101720;border-radius:10px;padding:12px;border:1px solid var(--line)}
+.metric b{font-size:21px;font-weight:600}
+#summary{border-top:2px solid #58c8be}
+nav{margin-top:14px;gap:20px}
+#feeds{margin:10px 0;color:#aab9cc;font-size:13px}
+.bad{color:#ffbd77}.good{color:#67d8c1}
+.filters{margin:16px 0}input[type=search]{flex:1;min-width:min(185px,100%)}
+article{padding:16px 0;border-top:1px solid var(--line);display:grid;gap:6px;grid-template-columns:1fr auto}
+article p,article small{grid-column:1/-1}
+.links{font-size:14px}
+.dense article{padding:8px 0;gap:2px}.dense article p{font-size:13px}
+#result{margin:10px 0}
+@media(max-width:620px){article{display:flex;flex-direction:column}section{padding:12px}.metrics{grid-template-columns:1fr 1fr}.metric b{font-size:18px}}
+</style>
+</head>
+<body>
+<main>
+<div class="row"><h1>Dashboard</h1><div class="links"><small id="stamp" role="status"></small><button id="refresh">Refresh</button></div></div>
+<nav aria-label="Shortcuts"><a href="map">Incident map</a><a href="cameras">Traffic cameras</a><a href="./">Calls</a><a href="listen">Listen live</a></nav>
+<details><summary>Customize dashboard</summary>
+<div class="row">
+<label>Show first <select id="order"><option value="summary">Radio</option><option value="roads">Traffic</option></select></label>
+<label><input id="radio" type="checkbox">Radio panel</label>
+<label><input id="traffic" type="checkbox">Traffic panel</label>
+<label><input id="dense" type="checkbox">Compact rows</label>
+<label><input id="slow" type="checkbox">Low power</label>
+<button id="reset">Reset</button>
+</div>
+<small id="save">Layout and filters are saved on this device. Low power checks every two minutes instead of every 30 seconds.</small>
+</details>
+<div id="panels">
+<section id="summary">
+<div class="row"><h2>Radio activity</h2><small id="state"></small></div>
+<div class="metrics" id="stats"></div>
+<div id="calls"></div>
+</section>
+<section id="roads">
+<div class="row"><h2>PennDOT traffic</h2><small id="source"></small></div>
+<div id="feeds"></div>
+<div class="metrics" id="tabs"></div>
+<div class="filters">
+<input type="search" id="query" aria-label="Search roads or events" placeholder="Search route or event">
+<select id="county" aria-label="Filter county"><option value="">All counties</option></select>
+<label><input type="checkbox" id="closed">Full closures</label>
+<label><input type="checkbox" id="hazmat">Hazmat</label>
+<button id="clear">Clear filters</button>
+</div>
+<p class="quiet" id="result" role="status"></p><div id="events"></div>
+<button id="more" hidden>Show more</button>
+<small>Road data © PennDOT. Event times use this device’s time zone.</small>
+</section>
+</div>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const defaults = {order:'summary',radio:true,traffic:true,dense:false,slow:false,query:'',county:'',closed:false,hazmat:false,tab:'events'};
+const groups = {events:'Live events',planned:'Planned',winter:'Winter roads'};
+const key = 'dashboard.layout.v1';
+let prefs = {...defaults};
+try {
+  const saved = JSON.parse(localStorage.getItem(key));
+  for (const k of Object.keys(defaults)) if (typeof saved?.[k] === typeof defaults[k]) prefs[k] = saved[k];
+} catch {}
+if (!Object.keys(groups).includes(prefs.tab)) prefs.tab='events';
+if (!prefs.radio && !prefs.traffic) prefs.radio=true;
+function save(){
+  try { localStorage.setItem(key, JSON.stringify(prefs)); }
+  catch { $('save').textContent='Storage unavailable. Changes last until this page closes.'; }
+}
+function node(tag, text, css=''){
+  const n=document.createElement(tag);
+  n.textContent=text;
+  n.className=css;
+  return n;
+}
+function metric(title,value,tag='div'){
+  const n=node(tag,'','metric');
+  n.append(node('small',title),node('b',value));
+  return n;
+}
+function when(epoch){
+  return epoch ? new Date(epoch*1000).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '';
+}
+let roads=null, limit=20, busy=false, next=0;
+function drawRadio(status,calls){
+  $('state').textContent = !status ? 'Status unavailable' : status.backend_ready ? 'Transcriber ready' : 'Transcriber starting';
+  $('state').className=status?.backend_ready?'good':'bad';
+  $('stats').replaceChildren();
+  if(status) $('stats').append(metric('Transcription',status.backend),metric('Calls waiting',status.queue),metric('Summaries waiting',status.summaries?.queue ?? 'Off'));
+  const list=$('calls');
+  list.replaceChildren();
+  if (!calls?.length) list.append(node('small',calls?'No recent calls':'Recent calls unavailable'));
+  for(const c of calls || []){
+    const row=node('article','');
+    row.append(node('strong',c.talkgroup_label || c.talkgroup),node('span',when(c.call_time),'quiet'),
+      node('p',c.transcript || c.status || 'Waiting for transcript'));
+    list.append(row);
+  }
+}
+function matches(e, opt){
+  if(opt.county && e.county!==opt.county) return false;
+  if(opt.tab!=='winter' && ((opt.closed && !e.full_closure) || (opt.hazmat && !e.hazmat))) return false;
+  return [e.roadway,e.type,e.where,e.description,e.direction,e.county,e.lanes].join(' ').toLowerCase().includes(opt.query.trim().toLowerCase());
+}
+function drawRows(){
+  const rows=(roads?.[prefs.tab] || []).filter(e=>matches(e,prefs));
+  $('events').replaceChildren();
+  $('more').hidden = rows.length<=limit;
+  $('result').textContent = !roads ? 'Traffic data unavailable' : !roads.enabled ?
+    'To see roads, enable traffic in the transcriber configuration.' :
+    rows.length ? 'Showing '+Math.min(limit,rows.length)+' of '+rows.length :
+    'No matching entries in this feed. Check filters and feed status.';
+  for(const e of rows.slice(0,limit)){
+    const row=node('article','');
+    const tags=[e.type || e.kind,e.full_closure?'Full closure':'',e.hazmat?'Hazmat':'',e.detour?'Detour':''].filter(Boolean);
+    row.append(node('strong',[e.roadway,e.direction,e.county].filter(Boolean).join(' · ') || 'Road event'),
+      node('span',tags.join(' · '),e.full_closure||e.hazmat?'bad':'good'),
+      node('p',e.description || e.where || e.lanes || ''));
+    const links=node('small','','links');
+    if(prefs.tab==='planned' && e.start) links.append(node('span','Starts '+when(e.start)));
+    if(e.updated) links.append(node('span','Updated '+when(e.updated)));
+    if(Number.isFinite(e.lat)&&Number.isFinite(e.lon)){
+      for(const [path,title] of [['map','Show on map'],['cameras','Nearby cameras']]){
+        const a=node('a',title);
+        a.href=path+'?'+new URLSearchParams({lat:e.lat,lon:e.lon});
+        links.append(a);
+      }
+    }
+    row.append(links);
+    $('events').append(row);
+  }
+}
+function drawTraffic(failed=false){
+  $('source').textContent=failed?'Offline · last results':roads?.enabled ? roads.source || '511PA' : '';
+  $('source').className=failed?'bad':'';
+  $('feeds').replaceChildren();
+  for(const [name,feed] of Object.entries(roads?.feeds || {})){
+    const label=({liveEvents:'Live',plannedEvents:'Planned',winterConditions:'Winter'})[name] || name;
+    $('feeds').append(node('span',label+' · '+(when(feed.updated)||'No update')+(feed.error?' ('+feed.error+')':'')+'   ',feed.error?'bad':''));
+  }
+  $('tabs').replaceChildren();
+  const counties=new Set();
+  if(prefs.county) counties.add(prefs.county);
+  for(const [k,title] of Object.entries(groups)){
+    const entries=roads?.[k] || [];
+    for(const e of entries) if(e.county) counties.add(e.county);
+    const b=metric(title, !roads?.enabled || (k!=='events' && !roads.feeds?.[k==='planned'?'plannedEvents':'winterConditions']?.updated) ? '—' : entries.length, 'button');
+    b.setAttribute('aria-pressed',String(k===prefs.tab));
+    b.onclick=()=>{prefs.tab=k;limit=20;save();drawTraffic(offline);$('tabs').children[Object.keys(groups).indexOf(k)].focus();};
+    $('tabs').append(b);
+  }
+  $('county').replaceChildren(new Option('All counties',''),...[...counties].sort().map(c=>new Option(c,c)));
+  $('county').value=prefs.county;
+  for(const id of ['closed','hazmat']) $(id).disabled=prefs.tab==='winter';
+  drawRows();
+}
+let offline=false;
+async function get(path){
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),12000);
+  try{
+    const r=await fetch('api/'+path,{signal:controller.signal,cache:'no-store'});
+    return r.ok ? await r.json() : null;
+  }catch {return null;}
+  finally{clearTimeout(timeout);}
+}
+async function refresh(){
+  if(busy) return;
+  busy=true;
+  $('refresh').disabled=true;
+  try{
+    const [status,calls,traffic]=await Promise.all([prefs.radio?get('status'):null,prefs.radio?get('calls?limit=3'):null,prefs.traffic?get('traffic?include_cameras=false'):null]);
+    if(prefs.radio) drawRadio(status,calls);
+    if(prefs.traffic){
+      offline=!traffic;
+      if(traffic) roads=traffic;
+      drawTraffic(offline);
+    }
+    $('stamp').textContent='Checked '+new Date().toLocaleTimeString();
+  } finally {
+    busy=false;
+    $('refresh').disabled=false;
+    next=Date.now()+(prefs.slow?120000:30000);
+  }
+}
+function layout(){
+  $('summary').hidden=!prefs.radio;
+  $('roads').hidden=!prefs.traffic;
+  $('summary').style.order=prefs.order==='summary'?-1:1;
+  document.body.classList.toggle('dense',prefs.dense);
+  for(const id of Object.keys(defaults)){
+    if(id==='tab') continue;
+    const input=$(id);
+    const prop=input.type==='checkbox'?'checked':'value';
+    input[prop]=prefs[id];
+    input.oninput=()=>{
+      prefs[id]=input[prop];
+      if(!prefs.radio&&!prefs.traffic) prefs[id==='radio'?'traffic':'radio']=true;
+      save();
+      if(['query','county','closed','hazmat'].includes(id)){limit=20;drawRows();return;}
+      layout();
+      if(id==='slow') next=Date.now()+(prefs.slow?120000:30000);
+      if(id==='radio'||id==='traffic') refresh();
+    };
+  }
+}
+$('reset').onclick=()=>{prefs={...defaults};limit=20;save();layout();drawTraffic(offline);refresh();};
+$('clear').onclick=()=>{Object.assign(prefs,{closed:false,hazmat:false,query:'',county:''});limit=20;save();layout();drawRows();};
+$('more').onclick=()=>{limit+=20;drawRows();};
+$('refresh').onclick=refresh;
+const refreshEvery = window.whileSeen || setInterval;
+layout();
+refresh();
+refreshEvery(()=>{if(Date.now()>=next) refresh();},5000);
+</script>
+</body>
+</html>

@@ -302,6 +302,7 @@ class ShareGate:
         params = [(k, str(min(int(v), MAX_LIMIT)) if k == "limit" and v.isdigit() else v) for k, v in params]
         query = urlencode(params).encode()
         inner = dict(scope, path=rest, raw_path=rest.encode(), query_string=query, root_path="")
+        inner["sdrtrunk.guest"] = True
         await self.main_app(inner, receive, send)
 
     def _login_page(self, prefix: str, message: str = "", status: int = 200) -> Response:

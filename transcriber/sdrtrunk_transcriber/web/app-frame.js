@@ -29,7 +29,7 @@
 (function () {
   // Page names that are tabs in the app. '' is the call log.
   var TABS = { '': 'calls', 'index.html': 'calls', 'map': 'map', 'listen': 'listen', 'aviation': 'aviation',
-               'history': 'history', 'settings': 'settings' };
+               'dashboard': 'dashboard', 'cameras': 'cameras', 'history': 'history', 'settings': 'settings' };
   var inApp = false;
   try { inApp = window.parent !== window && /\/app$/.test(window.parent.location.pathname); } catch (e) { /* not ours */ }
   if (!inApp) return;

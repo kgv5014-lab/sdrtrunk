@@ -1,4 +1,4 @@
-"""PennDOT crashes, closures, roadwork and traffic cameras from the public 511PA website, for the incident map.
+"""Optional official RCRS feeds plus PennDOT crashes, closures, roadwork and traffic cameras from the public 511PA website, for the incident map.
 
 511PA's map page reads the same data with no key: /map/mapIcons/{layer} lists every item's id and position
 statewide, and /map/data/{layer}/{id} has the details. Only items inside [traffic] area are fetched in detail.
@@ -8,6 +8,7 @@ nothing is saved.
 """
 
 import logging
+import os
 import threading
 import time
 from datetime import datetime
@@ -111,6 +112,50 @@ def camera_from(data: dict, location) -> dict:
     }
 
 
+RCRS_METHODS = ("liveEvents", "plannedEvents", "winterConditions")
+
+
+def _flag(value):
+    return str(value).strip().lower() in {"true", "1", "t", "y", "yes"}
+
+
+def _official_event(row, method, area):
+    """Restrict statewide results to local events. Never mistake a reopened road for an active closure."""
+    # The service currently uses camelCase while the published examples use PascalCase.
+    row = {k[:1].lower() + k[1:]: v for k, v in row.items()}
+
+    def field(key):
+        return str(row.get(key) or "").strip()
+
+    winter = method == "winterConditions"
+    key = field("roadSectionID" if winter else "eventID")
+    if not key or field("actualDateTimeOpened").upper() not in ("", "N/A"):
+        return None
+    for prefix in ("incident", "from", "to"):
+        point = field(prefix + "LocLatLong").split(",")
+        if _inside(point, area):
+            break
+    else:
+        return None
+    event_type = field("condition" if winter else "eventType")
+    status = field("laneStatus")
+    closure = status.lower() in {"closed", "road closed", "full closure", "all lanes closed", "road closure"}
+    kind = "winter" if winter else "closure" if closure else (
+        "roadwork" if "roadwork" in event_type.lower() else "incident")
+    return {
+        "id": key, "layer": method, "kind": kind, "major": _flag(row.get("isInterstate")),
+        "type": event_type, "roadway": field("facility"), "direction": field("direction"),
+        "description": field("description") or event_type,
+        "where": field("incidentLoc") or " to ".join(filter(None, (field("fromLoc"), field("toLoc")))),
+        "lanes": " ".join(filter(None, (status, field("affectedLanes")))),
+        "full_closure": closure, "county": field("countyName"),
+        "hazmat": _flag(row.get("isHazmat")), "detour": _flag(row.get("detourInEffect")),
+        "start": _time(field("dateTimeEventOccurs")) or _time(field("createTime")),
+        "updated": _time(field("lastUpdate")), "end": _time(field("estimatedDateTimeOpened")),
+        "lat": float(point[0]), "lon": float(point[1]), "path": [],
+    }
+
+
 class Traffic511:
     def __init__(self, config: Config, session=None):
         self.settings = config.traffic
@@ -118,6 +163,14 @@ class Traffic511:
         self.session = session or requests.Session()
         self.session.headers.update(HEADERS)
         self._lock = threading.Lock()
+        self._source = "511PA"
+        self._status = {}
+        self._supplemental = {}
+        self._auth_failed = False
+        self._account = (os.getenv("SDRTRUNK_RCRS_USER"), os.getenv("SDRTRUNK_RCRS_PASSWORD")) if self.settings.rcrs else None
+        if self.settings.rcrs and not all(self._account):
+            from .rcrs_account import read_account
+            self._account = read_account(config.data_path)
         self._events: dict[str, dict] = {}
         self._fetched: dict[str, float] = {}
         self._cameras: dict[str, dict] = {}
@@ -128,7 +181,7 @@ class Traffic511:
         self._thread = threading.Thread(target=self._run, name="traffic", daemon=True)
 
     def start(self):
-        log.info("Watching 511PA traffic events%s", " and cameras" if self.settings.cameras else "")
+        log.info("Watching traffic events via %s", "PennDOT RCRS" if self.settings.rcrs else "511PA")
         self._thread.start()
 
     def stop(self):
@@ -158,6 +211,70 @@ class Traffic511:
 
     def poll(self, now: float | None = None):
         now = time.time() if now is None else now
+        official = self._official(now) if self.settings.rcrs else None
+        if self._stop.is_set():
+            return
+        if official is None:
+            self._public_events(now)
+        else:
+            with self._lock:
+                self._source = "RCRS"
+                self._events = {e["id"]: e for e in official}
+                self._fetched.clear()
+                self.updated = now
+        if self.settings.cameras and now - self._cameras_at > self.settings.cameras_refresh_hours * 3600:
+            self._load_cameras()
+            self._cameras_at = now
+
+    def additional(self):
+        """Extra layers are deliberately excluded from active incident matching."""
+        with self._lock:
+            return {"source": self._source, "feeds": self._status.copy(),
+                    "planned": self._supplemental.get("plannedEvents", []),
+                    "winter": self._supplemental.get("winterConditions", [])}
+
+    def _official(self, now):
+        user, password = self._account
+        active = None
+        for method in RCRS_METHODS:
+            if self._stop.is_set():
+                break
+            error = None
+            if not user or not password:
+                error = "Missing PennDOT service account"
+            elif self._auth_failed:
+                error = "PennDOT authentication rejected. Check credentials and restart."
+            else:
+                try:
+                    # Per-request auth, fixed HTTPS origin, no redirects. Camera requests never get credentials.
+                    reply = self.session.get("https://eventsdata.dot.pa.gov/" + method,
+                                             auth=(user, password), timeout=15, allow_redirects=False)
+                    if reply.status_code in (401, 403):
+                        self._auth_failed = True
+                        error = "PennDOT authentication rejected. Check credentials and restart."
+                    elif reply.status_code != 200:
+                        error = f"PennDOT returned HTTP {reply.status_code}"
+                    else:
+                        rows = reply.json()["values"]
+                        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                            raise ValueError("Malformed feed")
+                        items = [event for row in rows if (event := _official_event(row, method, self.area))]
+                except (requests.RequestException, TypeError, KeyError, ValueError, OverflowError, OSError):
+                    # Never expose headers, URLs from exceptions, or the response body.
+                    error = "PennDOT unavailable or invalid response"
+            with self._lock:
+                last = self._status.get(method, {})
+                self._status[method] = {"updated": last.get("updated") if error else now, "error": error}
+                if not error:
+                    if method == "liveEvents":
+                        active = items
+                    else:
+                        self._supplemental[method] = items
+            if error and last.get("error") != error:
+                log.warning("RCRS %s: %s", method, error)
+        return active
+
+    def _public_events(self, now):
         events = {}
         for layer in EVENT_LAYERS:
             for icon in self._icons(layer):
@@ -174,12 +291,10 @@ class Traffic511:
                             continue
                 events[key] = old
         with self._lock:
+            self._source = "511PA"
+            self.updated = now
             self._events = events
             self._fetched = {k: v for k, v in self._fetched.items() if k in events}
-        if self.settings.cameras and now - self._cameras_at > self.settings.cameras_refresh_hours * 3600:
-            self._load_cameras()
-            self._cameras_at = now
-        self.updated = now
 
     def _load_cameras(self):
         cameras = {}
@@ -202,6 +317,11 @@ class Traffic511:
     def events(self) -> list[dict]:
         with self._lock:
             return sorted(self._events.values(), key=lambda e: (e["kind"] == "roadwork", -(e["updated"] or 0)))
+
+    def public_events(self):
+        """Never share account-only results with public listeners."""
+        with self._lock:
+            return list(self._events.values()) if self._source == "511PA" else []
 
     def cameras(self) -> list[dict]:
         with self._lock:

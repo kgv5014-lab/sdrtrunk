@@ -279,6 +279,11 @@ match_minutes = 10.0
 adsb_map_url = ""
 
 [traffic]
+# Optional official event feed. Set enabled and rcrs to true and supply SDRTRUNK_RCRS_USER and
+# SDRTRUNK_RCRS_PASSWORD in the transcriber process environment or use the Windows account installer.
+# Restart to apply.
+# Cameras and fallback live events still use public 511PA. No direct video access.
+rcrs = false
 # PennDOT crashes, road closures and roadwork, plus live traffic cameras, on the incident map. Read from
 # the public 511PA website (no sign-up). Cameras are shown live only; PennDOT doesn't allow recording them.
 enabled = false

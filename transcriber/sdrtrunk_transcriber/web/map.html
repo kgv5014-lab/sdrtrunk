@@ -166,6 +166,7 @@
 <header>
   <h1>Incident map</h1>
   <a href="./">Call log</a>
+  <a href="cameras" class="admin">Cameras</a>
   <a href="history" class="admin" title="Heat map of every incident so far">History</a>
   <a href="units" class="admin">Units</a>
   <a href="aviation" class="admin">Aviation</a>
@@ -677,9 +678,13 @@ async function loadAircraft() {
 
 // ---- PennDOT crashes, closures, roadwork and traffic cameras from 511PA ([traffic] in config.toml)
 const roadLayer = L.layerGroup();
+const plannedLayer = L.layerGroup();
+const winterLayer = L.layerGroup();
+let roadSignature = '';
+let plannedEvents = [], winterEvents = [], trafficSource = '511PA';
 const roadworkLayer = L.layerGroup();
 const cameraLayer = L.layerGroup();
-const ROAD_KINDS = { incident: ['⚠️', 'Incident'], closure: ['⛔', 'Road closed'], roadwork: ['🚧', 'Roadwork'] };
+const ROAD_KINDS = { winter: ['❄️', 'Winter conditions'], incident: ['⚠️', 'Incident'], closure: ['⛔', 'Road closed'], roadwork: ['🚧', 'Roadwork'] };
 let roadEvents = [];
 let cameras = [];
 let matchMiles = 0.5;
@@ -722,22 +727,30 @@ function cameraButtons(lat, lon) {
       map.closePopup(); m.openPopup(); };
     box.append(b);
   });
+  if (!GUEST) {
+    const all = el('a', null, 'Camera grid');
+    all.href = 'cameras?' + new URLSearchParams({lat, lon});
+    box.append(all);
+  }
   return box;
 }
 
-function roadPopup(e) {
+function roadPopup(e, planned) {
   const pop = el('div', 'pop');
   pop.append(el('div', 'where', (ROAD_KINDS[e.kind] || ROAD_KINDS.incident)[0] + ' ' + roadTitle(e)));
+  if (planned) pop.append(el('div', 'muted', 'Planned event'));
+  if (e.hazmat) pop.append(el('strong', null, 'Hazardous materials reported'));
+  if (e.detour) pop.append(el('div', null, 'Detour in effect'));
   if (e.direction && e.direction !== 'BOTHDIR') pop.append(el('div', 'muted', e.direction));
   pop.append(el('div', null, e.description));
   if (e.lanes) pop.append(el('div', 'muted', 'Lanes: ' + e.lanes));
   const when = [];
-  if (e.start) when.push('Since ' + time(e.start));
+  if (e.start) when.push((planned ? 'Starts ' : 'Since ') + time(e.start));
   if (e.updated) when.push('updated ' + time(e.updated));
   if (when.length) pop.append(el('div', 'muted', when.join(' · ')));
   const cams = cameraButtons(e.lat, e.lon);
   if (cams) pop.append(cams);
-  pop.append(el('div', 'credit', 'Source: PennDOT 511PA'));
+  pop.append(el('div', 'credit', 'Source: PennDOT ' + (planned || e.kind === 'winter' ? 'RCRS' : trafficSource)));
   return pop;
 }
 
@@ -750,7 +763,12 @@ function cameraPopup(c) {
   const note = el('div', 'muted', c.views.length > 1 ? '' : view.description);
   const actions = el('div', 'actions');
   let timer = null;
-  const still = () => { img.src = 'api/traffic/cameras/' + view.image_id + '/image?t=' + Date.now(); };
+  const still = () => {
+    if (document.hidden || (window.pageSeen && !window.pageSeen())) return;
+    img.src = 'api/traffic/cameras/' + encodeURIComponent(view.image_id) + '/image?t=' + Date.now();
+  };
+  img.onerror = () => { img.alt = 'Image unavailable · retrying'; };
+  img.onload = () => { img.alt = 'Traffic camera picture'; };
   if (c.views.length > 1) {
     const choose = el('select');
     c.views.forEach((v, i) => { const o = el('option', null, v.description || 'View ' + (i + 1)); o.value = i; choose.append(o); });
@@ -758,11 +776,16 @@ function cameraPopup(c) {
     actions.append(choose);
   }
   // PennDOT only plays live video on its own site: open 511PA's map on this camera, then Show Video there.
-  if (c.page && c.views.some(v => v.live)) {
+  if (/^https:\/\/www\.511pa\.com\/map#camera-\d+$/.test(c.page) && c.views.some(v => v.live)) {
     const live = el('a', null, '▶ Live video on 511PA');
     live.href = c.page; live.target = '_blank'; live.rel = 'noopener';
     live.title = "Opens this camera on 511PA's map; press Show Video there";
     actions.append(live);
+  }
+  if (!GUEST) {
+    const grid = el('a', null, 'Nearby grid');
+    grid.href = 'cameras?' + new URLSearchParams({lat:c.lat,lon:c.lon});
+    actions.append(grid);
   }
   pop.append(img, note, actions, el('div', 'credit', 'Live from PennDOT 511PA · not recorded'));
   pop.start = () => { still(); timer = setInterval(still, 5000); };
@@ -773,17 +796,22 @@ function cameraPopup(c) {
 function drawRoadEvents() {
   roadLayer.clearLayers();
   roadworkLayer.clearLayers();
-  // Roadwork first, then closures and crashes on top.
-  [...roadEvents].reverse().forEach(e => {
-    const target = e.kind === 'roadwork' ? roadworkLayer : roadLayer;
+  winterLayer.clearLayers();
+  plannedLayer.clearLayers();
+  const plannedSet = new Set(plannedEvents);
+  [...winterEvents, ...plannedEvents, ...[...roadEvents].reverse()].forEach(e => {
+    if (!Number.isFinite(e.lat) || !Number.isFinite(e.lon)) return;
+    const planned = plannedSet.has(e);
+    const target = planned ? plannedLayer : e.kind === 'winter' ? winterLayer :
+      e.kind === 'roadwork' ? roadworkLayer : roadLayer;
     const kind = ROAD_KINDS[e.kind] || ROAD_KINDS.incident;
     if (e.path && e.path.length > 1) {
-      L.polyline(e.path, { color: e.kind === 'roadwork' ? '#e0a100' : '#d33c2f', weight: 5, opacity: 0.6 }).addTo(target);
+      L.polyline(e.path, { color: planned ? '#af80df' : e.kind === 'winter' ? '#44b7db' : e.kind === 'roadwork' ? '#e0a100' : '#d33c2f', weight: 5, opacity: 0.6 }).addTo(target);
     }
-    const icon = L.divIcon({ className: 'road' + (e.major ? ' major' : ''), html: kind[0], iconSize: [24, 24] });
+    const icon = L.divIcon({ className: 'road' + (e.major ? ' major' : ''), html: planned ? '📅' : kind[0], iconSize: [24, 24] });
     const m = L.marker([e.lat, e.lon], { icon, zIndexOffset: e.kind === 'roadwork' ? -500 : 500 }).addTo(target);
-    m.bindTooltip(roadTitle(e));
-    m.bindPopup(() => roadPopup(e), { maxWidth: 360, autoPanPadding: [16, 16] });
+    m.bindTooltip(el('span', null, (planned ? 'Planned · ' : '') + roadTitle(e)));
+    m.bindPopup(() => roadPopup(e, planned), { maxWidth: 360, autoPanPadding: [16, 16] });
     m.on('popupopen', () => { roadPopupOpen = true; });
     m.on('popupclose', () => { roadPopupOpen = false; });
   });
@@ -795,7 +823,7 @@ function drawCameras() {
   cameras.forEach(c => {
     const icon = L.divIcon({ className: 'cam', html: '📷', iconSize: [18, 18] });
     const m = L.marker([c.lat, c.lon], { icon }).addTo(cameraLayer);
-    m.bindTooltip(c.name || c.roadway);
+    m.bindTooltip(el('span', null, c.name || c.roadway));
     let pop = null;
     m.bindPopup(() => { pop = cameraPopup(c); return pop; }, { minWidth: 280, maxWidth: 380, autoPanPadding: [16, 16] });
     m.on('popupopen', () => { roadPopupOpen = true; if (pop) pop.start(); });
@@ -810,8 +838,15 @@ async function loadTraffic() {
   if (!reply.enabled) return false;
   matchMiles = reply.match_miles || 0.5;
   roadEvents = reply.events || [];
-  if (!roadPopupOpen) drawRoadEvents();
-  const ids = (reply.cameras || []).map(c => c.id).join(',');
+  plannedEvents = reply.planned || [];
+  winterEvents = reply.winter || [];
+  trafficSource = reply.source || '511PA';
+  const signature = JSON.stringify([roadEvents, plannedEvents, winterEvents, trafficSource]);
+  if (!roadPopupOpen && signature !== roadSignature) {
+    drawRoadEvents();
+    roadSignature = signature;
+  }
+  const ids = JSON.stringify(reply.cameras || []);
   if (ids !== cameraIds && !roadPopupOpen) { cameras = reply.cameras || []; cameraIds = ids; drawCameras(); }
   return true;
 }
@@ -845,6 +880,12 @@ map.on('zoomend moveend overlayadd overlayremove', drawMileposts);
 function addTrafficControl(traffic, miles) {
   const overlays = {}, keys = {};
   if (traffic) {
+    if (!GUEST) {
+      overlays['📅 Planned events'] = plannedLayer;
+      overlays['❄️ Winter roads'] = winterLayer;
+      keys['📅 Planned events'] = 'planned';
+      keys['❄️ Winter roads'] = 'winter';
+    }
     Object.assign(overlays, { '⚠️ PennDOT crashes &amp; closures': roadLayer, '🚧 PennDOT roadwork': roadworkLayer, '📷 Traffic cameras': cameraLayer });
     Object.assign(keys, { '⚠️ PennDOT crashes &amp; closures': 'road', '🚧 PennDOT roadwork': 'roadwork', '📷 Traffic cameras': 'cameras' });
   }
@@ -1077,6 +1118,14 @@ map.on('popupclose', () => { if (needsReload) { needsReload = false; load(); } }
   addTrafficControl(watchingTraffic, await loadMileposts());
   drawMileposts();
   await load();
+  const focus = new URLSearchParams(location.search);
+  const lat = parseFloat(focus.get('lat')), lon = parseFloat(focus.get('lon'));
+  if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+    pick('map');
+    map.setView([lat,lon],15);
+    fitted = true;
+    L.circleMarker([lat,lon], {radius:9,color:'#58a6ff',interactive:false}).addTo(map);
+  }
   // Opened from the unit board: map#incident-12
   const linked = /^#incident-(\d+)$/.exec(location.hash);
   if (linked) showIncident(Number(linked[1]));

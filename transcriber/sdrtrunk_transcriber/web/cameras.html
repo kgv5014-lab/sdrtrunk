@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Traffic cameras · SDRTrunk Plus</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,sans-serif }
+header,main { padding:16px clamp(12px,3vw,44px) }
+header,.controls,.row,nav { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+header { border-bottom:1px solid var(--line) }
+h1,h2 { margin:0; font-size:1.25rem }
+h1 { margin-right:auto }
+h2 { font-size:1rem; flex:1; min-width:120px }
+input,select,button { background:var(--card); padding:10px; color:inherit; font:inherit; border:1px solid #485465; max-width:100% }
+input { flex:1; min-width:13em }
+a { color:var(--accent) }
+button { cursor:pointer }
+button:disabled { opacity:.45; cursor:default }
+button[aria-pressed=true] { color:#ffd078; border-color:currentColor }
+#grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--width,320px)),1fr)); gap:16px }
+article { padding:14px; background:var(--card); border:1px solid var(--line); border-radius:12px; display:flex; flex-direction:column; gap:10px }
+img { width:100%; object-fit:contain; aspect-ratio:4/3; max-height:50vh; background:#06090e; border-radius:6px; margin-top:auto }
+p,small { color:var(--muted) }
+small { font-size:.88rem }
+nav { justify-content:center; margin-block:18px }
+</style>
+</head>
+<body>
+<header><h1>Traffic cameras</h1><a href="map">Map</a><a href="dashboard">Dashboard</a></header>
+<main>
+<div class="controls">
+<input type="search" id="query" aria-label="Search cameras" placeholder="Road, exit or direction">
+<button id="saved" aria-pressed="false">★ Favorites</button>
+<label>Size <select id="size"><option value="240px">Small</option><option selected value="320px">Medium</option><option value="480px">Large</option></select></label>
+<label>Refresh <select id="rate"><option value="0">Manual</option><option value="15">15 sec</option><option selected value="30">30 sec</option><option value="60">1 min</option></select></label>
+<button id="refresh">Refresh now</button>
+</div>
+<p id="notice" role="status"></p>
+<div id="grid"></div>
+<nav><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></nav>
+<p>© PennDOT 511PA · Times show when this browser received each still. Images are not recorded.
+For video, open 511PA and select Show Video. Favorites and display settings stay on this browser.</p>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+function read(key, fallback) {
+  try { return JSON.parse(localStorage.getItem('traffic.' + key)) ?? fallback; } catch { return fallback; }
+}
+function save(key, value) {
+  try { localStorage.setItem('traffic.' + key, JSON.stringify(value)); } catch {}
+}
+function make(tag, text) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  return node;
+}
+const favorites = new Set(read('favorites', []));
+const params = new URLSearchParams(location.search);
+const lat = parseFloat(params.get('lat')), lon = parseFloat(params.get('lon'));
+const nearby = Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+function distance(c) {
+  const rad = Math.PI / 180;
+  return 7917.6 * Math.asin(Math.sqrt(Math.sin((lat-c.lat)*rad/2)**2 +
+    Math.cos(lat*rad)*Math.cos(c.lat*rad)*Math.sin((lon-c.lon)*rad/2)**2));
+}
+let cameras = [], enabled = false, offline = false, loading = false, page = 0;
+const pageSize = 12;
+const visible = () => !document.hidden && (!window.pageSeen || window.pageSeen());
+const observer = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    target.onScreen = isIntersecting;
+    if (isIntersecting) target.refreshImage(false);
+  }
+});
+function cameraCard(c) {
+  const card = make('article'), title = make('div'), actions = make('div');
+  title.className = actions.className = 'row';
+  const key = String(c.id), name = c.name || c.roadway || 'Camera ' + key;
+  const star = make('button', '★');
+  star.setAttribute('aria-label', 'Favorite ' + name);
+  star.setAttribute('aria-pressed', favorites.has(key));
+  star.onclick = () => {
+    if (favorites.has(key)) favorites.delete(key); else favorites.add(key);
+    save('favorites', [...favorites]);
+    star.setAttribute('aria-pressed', favorites.has(key));
+    if (favoritesOnly()) draw();
+  };
+  title.append(make('h2',name),star);
+  const img = make('img'), note = make('small','Waiting for picture'), choose = make('select');
+  choose.setAttribute('aria-label','View for ' + name);
+  c.views.forEach((view,i) => {
+    const option = make('option',view.description || 'View ' + (i+1));
+    option.value = i;
+    choose.append(option);
+  });
+  let last = 0, busy = false;
+  img.alt = name;
+  img.onload = () => { busy = false; note.textContent = 'Received ' + new Date().toLocaleTimeString(); };
+  img.onerror = () => { busy = false; note.textContent = 'Image unavailable · try Refresh now'; };
+  img.refreshImage = force => {
+    if (!img.isConnected || !img.onScreen || !visible() || busy) return;
+    const interval = Number($('rate').value)*1000;
+    if (!force && last && (!interval || Date.now()-last < interval)) return;
+    busy = true;
+    last = Date.now();
+    img.src = 'api/traffic/cameras/' + encodeURIComponent(c.views[Number(choose.value)].image_id) + '/image?t=' + last;
+  };
+  choose.onchange = () => { busy = false; last = 0; img.refreshImage(true); };
+  const map = make('a', 'Map');
+  map.href = 'map?' + new URLSearchParams({lat:c.lat,lon:c.lon});
+  actions.append(map);
+  if (nearby) actions.append(make('small',distance(c).toFixed(1) + ' mi'));
+  if (/^https:\/\/www\.511pa\.com\/map#camera-\d+$/.test(c.page) && c.views.some(v=>v.live)) {
+    const video = make('a','Live video on 511PA ↗');
+    video.href = c.page; video.target = '_blank'; video.rel = 'noopener noreferrer';
+    actions.append(video);
+  }
+  card.append(title, img, note, c.views.length > 1 ? choose : make('small',c.views[0].description), actions);
+  observer.observe(img);
+  return card;
+}
+const favoritesOnly = () => $('saved').getAttribute('aria-pressed') === 'true';
+function status() {
+  if (offline) return 'Camera directory unavailable. Refresh to retry.';
+  if (!enabled) return 'Enable traffic and cameras in config.toml, then restart the transcriber.';
+  if (!cameras.length) return 'No cameras loaded. Check camera settings and the traffic area, or retry later.';
+  return nearby ? 'Nearest first · straight-line distance from selected location' : 'All cameras in your traffic area';
+}
+function draw() {
+  observer.disconnect();
+  const q = $('query').value.trim().toLowerCase();
+  const matches = cameras.filter(c => (!favoritesOnly() || favorites.has(String(c.id))) &&
+    [c.name,c.roadway,...c.views.map(v=>v.description)].join(' ').toLowerCase().includes(q));
+  page = Math.max(0, Math.min(page,Math.ceil(matches.length/pageSize)-1));
+  const start = page * pageSize;
+  const items = matches.slice(start,start+pageSize);
+  $('notice').textContent = status() + (cameras.length && !matches.length ? ' · No matches' : '');
+  $('grid').replaceChildren(...items.map(cameraCard));
+  $('page').textContent = matches.length ? (start+1) + '–' + (start+items.length) + ' of ' + matches.length : '0 cameras';
+  $('prev').disabled = !page;
+  $('next').disabled = start+items.length >= matches.length;
+}
+async function directory() {
+  if (!visible() || loading) return;
+  loading = true;
+  try {
+    const response = await fetch('api/traffic/cameras', {cache:'no-store'});
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    enabled = data.enabled;
+    const list = enabled ? (data.cameras || []).filter(c=>c.views?.length) : [];
+    if (nearby) list.sort((a,b)=>distance(a)-distance(b));
+    offline = false;
+    if (JSON.stringify(cameras) !== JSON.stringify(list)) { cameras = list; draw(); }
+    else $('notice').textContent = status();
+  } catch { offline = true; $('notice').textContent = status(); }
+  finally { loading = false; }
+}
+function refresh(force) { $('grid').querySelectorAll('img').forEach(img=>img.refreshImage(force)); }
+$('saved').onclick = () => { $('saved').setAttribute('aria-pressed', !favoritesOnly()); page=0; draw(); };
+$('prev').onclick = () => { page--; draw(); };
+$('next').onclick = () => { page++; draw(); };
+let typing;
+$('query').oninput = () => { clearTimeout(typing); typing=setTimeout(()=>{ page=0; draw(); },300); };
+$('refresh').onclick = () => { refresh(true); directory(); };
+for (const id of ['size','rate']) {
+  const control = $(id), saved = read(id, control.value);
+  if ([...control.options].some(o=>o.value===saved)) control.value = saved;
+  control.onchange = () => { save(id, control.value); $('grid').style.setProperty('--width',$('size').value); };
+}
+$('grid').style.setProperty('--width',$('size').value);
+draw();
+$('notice').textContent = 'Loading camera directory…';
+directory();
+const every = window.whileSeen || setInterval;
+every(()=>refresh(false),5000);
+every(directory,60000);
+</script>
+</body></html>

@@ -348,6 +348,8 @@ class TrafficConfig:
     cameras_refresh_hours: float = 24.0
     # A radio incident this close to a PennDOT crash or closure shows it.
     match_miles: float = 0.5
+    # Official PennDOT service, credentials kept outside TOML.
+    rcrs: bool = False
 
 
 @dataclass

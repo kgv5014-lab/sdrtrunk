@@ -36,3 +36,6 @@ gradle-app.setting
 transcriber/*.flag
 transcriber/watchdog-status.json
 transcriber/control-result.txt
+
+# Local encrypted PennDOT service account
+rcrs-account.dpapi

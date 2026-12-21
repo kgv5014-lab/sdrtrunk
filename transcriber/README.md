@@ -494,6 +494,45 @@ enabled = true
 
 Cameras are only shown live: PennDOT doesn't allow recording them, so nothing is saved. Data is © PennDOT.
 
+### Dashboard, cameras and official PennDOT events
+
+After installation, open [Dashboard](http://localhost:3000/app#dashboard) or
+[Cameras](http://localhost:3000/app#cameras) on the private transcriber. On phones check More.
+Direct routes are /dashboard and /cameras. The shared guest link has neither page.
+
+* Customize dashboard chooses the first panel, visibility, row density and refresh interval.
+  Low power checks every 120 seconds instead of 30. This only changes visible dashboard requests.
+  PennDOT polling follows poll_s in the traffic section. Browser storage holds these preferences and filters.
+* Filter Live events, Planned and Winter roads by county and text. Closure and hazmat filters apply to
+  events. Select Show on map or Nearby cameras for the event location. Planned events and winter conditions
+  are optional map layers. Only live events match radio incidents. Check the source and update time before
+  relying on a listing. A failed refresh can leave older results displayed.
+* Search cameras by road, name or direction. Star favorites, select a camera view and adjust tile size or
+  refresh (manual, 15, 30 or 60 seconds). Manual mode still requests the first picture. Nearby results use
+  straight-line distance. A receipt timestamp does not tell you when PennDOT captured the picture.
+  Video opens on 511PA when available. No password is needed for the public camera directory.
+
+#### Official RCRS setup for Windows
+
+1. Install the updated transcriber first. In the installed transcriber folder, run setup-penndot.bat as
+   the Windows user that runs the transcriber. Enter the service ID alone, followed by the case-sensitive
+   password. The helper stores a Windows user-protected file in the configured data directory.
+   It does not contact PennDOT or edit config.toml. Run it again to replace a password.
+2. Edit the existing [traffic] section in config.toml. Keep only one copy of each setting.
+   Set enabled = true, cameras = true and rcrs = true. Keep your preferred area and polling interval.
+   If rcrs is absent or false, public 511PA remains the source.
+3. Restart the transcriber and check Dashboard for RCRS and the three update times. If the service runs
+   under another identity, the encrypted file may be unreadable. A complete pair of process environment
+   variables SDRTRUNK_RCRS_USER and SDRTRUNK_RCRS_PASSWORD overrides the file. Do not put credentials
+   in web pages, batch files, screenshots, source control or URLs.
+4. Missing credentials or an unavailable live feed triggers public 511PA fallback. Authentication rejection
+   pauses official requests until restart. Check the account, replace it if needed and restart.
+   To disable official feeds, set rcrs = false and restart. To remove saved access, also delete only
+   rcrs-account.dpapi from the data directory and remove any account environment overrides.
+
+When private live data comes from RCRS, the friends' map receives no traffic events. Public 511PA camera
+markers remain available. Keep the main service private. The new pages use the same network access as Calls.
+
 ## Listen live on your phone
 
 The map's **🔊 Listen** button (or `/listen`) plays new calls as one live audio stream, like a radio app,

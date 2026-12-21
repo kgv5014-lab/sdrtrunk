@@ -11,6 +11,8 @@
          display: flex; flex-direction: column; overflow: hidden; }
   nav { display: flex; align-items: stretch; gap: 2px; background: #10151c; border-bottom: 1px solid var(--line, #262d37);
         padding: 0 10px; padding-top: env(safe-area-inset-top); flex: none; }
+  @media (min-width: 761px) { nav { overflow-x: auto; } nav button { white-space: nowrap; } }
+  #more-menu { max-height: 70vh; overflow-y: auto; }
   .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-right: 14px; white-space: nowrap; }
   .brand img { width: 24px; height: 24px; border-radius: 6px; }
   nav button { display: flex; align-items: center; gap: 6px; background: none; border: 0; border-radius: 0; color: var(--muted, #8b949e);
@@ -47,10 +49,12 @@
 <body>
 <nav id="tabs">
   <div class="brand"><img src="app-icon-180.png" alt="">SDRTrunk Plus</div>
+  <button data-tab="dashboard" data-more="1" data-src="dashboard" class="admin"><span class="ico">◫</span><span>Dashboard</span></button>
   <button data-tab="incidents" data-src="map" class="phone"><span class="ico">🚨</span><span>Incidents</span></button>
   <button data-tab="map" data-src="map"><span class="ico">🗺️</span><span>Map</span></button>
   <button data-tab="calls" data-src="./"><span class="ico">📻</span><span>Calls</span></button>
   <button data-tab="listen" data-src="listen"><span class="ico">🔊</span><span>Listen</span></button>
+  <button data-tab="cameras" data-more="1" data-src="cameras" class="admin"><span class="ico">📷</span><span>Cameras</span></button>
   <button data-tab="aviation" data-more="1" data-src="aviation" class="admin"><span class="ico">✈️</span><span>Aviation</span></button>
   <button data-tab="history" data-src="history" class="admin"><span class="ico">🔥</span><span>History</span></button>
   <button data-tab="summaries" data-more="1" class="admin"><span class="ico">📋</span><span>Summaries</span></button>
@@ -99,6 +103,7 @@ const PANES = { incidents: 'list', map: 'map', calls: 'feed' };
 function onMap(tab) { return tab === 'summaries' || tab === 'map' || (phone.matches && tab in PANES); }
 function show(tab, url) {
   if (!button(tab) || (tab === 'incidents' && !phone.matches)) tab = 'map';
+  if (!url && tab === "cameras") url = "cameras";
   const page = onMap(tab) ? 'map' : tab;
   const f = frame(page, url);
   for (const other of Object.values(frames)) other.classList.toggle('on', other === f);

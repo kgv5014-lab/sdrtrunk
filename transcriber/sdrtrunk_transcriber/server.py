@@ -661,6 +661,14 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
     def app_page():
         return webapp.page("app.html")
 
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard_page():
+        return webapp.page("dashboard.html")
+
+    @app.get("/cameras", response_class=HTMLResponse)
+    def cameras_page():
+        return webapp.page("cameras.html")
+
     for asset_name in webapp.ASSETS:
         def serve_asset(name: str = asset_name):
             body, media = webapp.asset(name)
@@ -978,12 +986,25 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         return request.app.state.traffic
 
     @app.get("/api/traffic")
-    def list_traffic(request: Request):
+    def list_traffic(request: Request, include_cameras: bool = True):
         traffic = request.app.state.traffic
         if traffic is None:
             return {"enabled": False, "events": [], "cameras": []}
-        return {"enabled": True, "events": traffic.events(), "cameras": traffic.cameras(),
-                "match_miles": config.traffic.match_miles, "error": traffic.error, "updated": traffic.updated}
+        cameras = traffic.cameras() if include_cameras else []
+        if request.scope.get("sdrtrunk.guest"):
+            # Never pass account-backed events, provider metadata or error details to shared maps.
+            return {"enabled": True, "events": traffic.public_events(), "cameras": cameras,
+                    "match_miles": config.traffic.match_miles, "error": None, "updated": None}
+        return {"enabled": True, "events": traffic.events(), "cameras": cameras,
+                "match_miles": config.traffic.match_miles, "error": traffic.error, "updated": traffic.updated,
+                **traffic.additional()}
+
+    @app.get("/api/traffic/cameras")
+    def camera_directory(request: Request):
+        # The camera grid only needs the public directory, never the statewide feed metadata.
+        traffic = request.app.state.traffic
+        enabled = traffic is not None and config.traffic.cameras
+        return {"enabled": enabled, "cameras": traffic.cameras() if enabled else []}
 
     @app.get("/api/traffic/cameras/{image_id}/image")
     def camera_image(request: Request, image_id: int):

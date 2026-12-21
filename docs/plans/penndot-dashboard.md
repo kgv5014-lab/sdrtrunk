@@ -33,3 +33,22 @@ These are transient counts, not expected counts in the local service area. Autom
 After deployment, check the actual dashboard with the local area, pan the map, check a nearby camera,
 switch views, hide the tab and inspect browser network activity. Check phone layout, Windows user identity
 after watchdog startup, and fallback after disabling RCRS. No physical phone or production UI acceptance yet.
+
+## Acceptance record
+
+Feature commit a80157ba, combined with local master 4878e1ad (T32) at 8e97f0ec.
+The first Python run before T32 plus the camera tests passed 965. The final combined suite passed 989 in
+77.03 seconds. Java was unchanged by T32 and this feature. Gradle test discovered 1,897 tests, 1,877 passed
+and 20 skipped with zero failures. The drop report passed 23, updater decision 95 and restart 124 checks.
+The restart checks were repeated after T32. The camera script runs against a small simulated DOM in Node.
+No production settings changed. No credentials were saved by the development smoke test.
+
+Reproduce from an isolated worktree using the installed Python environment and Python -B:
+- Under transcriber run python -B -m pytest -q -p no:cacheprovider tests.
+- At root run python -B -m pytest -q -p no:cacheprovider tools/drop-report/tests.
+- Run tools/update/test-update-decision.ps1 and tools/update/test-update-restart.ps1.
+- Run gradlew.bat --offline --max-workers=2 --no-daemon test.
+
+For the coordinating LLM: branch feature/traffic-dashboard includes the T32 merge. Check git diff master...feature/traffic-dashboard
+before integration. No Java rebuild is required for the code changes themselves. The normal updater still builds both.
+Keep defaults off for existing installations. The operator runs setup-penndot.bat locally after installation.

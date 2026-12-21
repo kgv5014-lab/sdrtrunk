@@ -666,3 +666,20 @@ def test_air_band_calls_get_aviation_hints_and_cleanup(make_client):
     # Only aviation hints: none of the county vocabulary
     assert "Foxtrot" in fake.prompts[0] and "RIT" not in fake.prompts[0] and "Cetronia" not in fake.prompts[0]
     assert call["transcript"].startswith("N812LF, runway 24, cleared to land")
+
+
+def test_live_cleanup_reuses_station_id_filter(make_client, monkeypatch):
+    from sdrtrunk_transcriber import audio
+    original = audio.band_pass
+    lengths = []
+
+    def counted(samples):
+        lengths.append(len(samples))
+        return original(samples)
+
+    monkeypatch.setattr(audio, "band_pass", counted)
+    client, _ = make_client()
+    with client:
+        assert post(client, sdrtrunk_body(CALL, make_mp3(2.1))).status_code == 200
+        assert client.app.state.worker.wait_idle()
+        assert len(lengths) == 1

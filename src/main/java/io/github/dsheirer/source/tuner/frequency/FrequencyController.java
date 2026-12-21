@@ -180,13 +180,17 @@ public class FrequencyController
                     mMaximumFrequency + "]", frequency, mMaximumFrequency);
         }
 
-        mFrequency = frequency;
-        mTunedFrequency = getTunedFrequency(frequency);
+        long tunedFrequency = getTunedFrequency(frequency);
 
         if(mTunable != null)
         {
-            mTunable.setTunedFrequency(mTunedFrequency);
+            mTunable.setTunedFrequency(tunedFrequency);
         }
+
+        // An unsuccessful hardware tune sends no event to the channelizer. Keep its last accepted
+        // center here too, so the next channel request will attempt the tune again.
+        mFrequency = frequency;
+        mTunedFrequency = tunedFrequency;
 
         /* Broadcast to all listeners that the frequency has changed */
         if(broadcastChange)

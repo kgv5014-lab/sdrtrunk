@@ -288,13 +288,14 @@ class TranscriptionWorker:
         finally:
             self._whisper_lock.release()
 
-    def clean_audio(self, call: dict, samples):
+    def clean_audio(self, call: dict, samples, *, filtered=None):
         """The audio as Whisper hears it ([audio] clean), and the seconds of tones cut."""
         tone_s = 0.0
         if self.config.audio.clean:
-            samples, tone_s = audio.clean(samples, self.config.audio.remove_tones,
-                                          self.config.audio.reduce_hiss,
-                                          self.config.audio.presence_db)
+            if filtered is None:
+                filtered = audio.band_pass(samples)
+            samples, tone_s = audio.clean_filtered(filtered, self.config.audio.remove_tones,
+                                                   self.config.audio.reduce_hiss, self.config.audio.presence_db)
             if self.is_air(call) and self.config.air_transcripts.level_speakers:
                 samples = audio.level_speakers(samples)
         return samples, tone_s
@@ -399,13 +400,16 @@ class TranscriptionWorker:
             self.db.update_call(call_id, status="skipped", duration_s=duration, error="too short")
             return
 
-        if self.config.audio.hide_station_ids and audio.is_morse_id(audio.band_pass(samples)):
+        filtered = audio.band_pass(samples) if self.config.audio.hide_station_ids else None
+        if filtered is not None and audio.is_morse_id(filtered):
             self.db.update_call(call_id, status="skipped", duration_s=duration, error=STATION_ID)
             log.info("Call %d TG %s (%.1fs): Morse station ID, hidden", call_id, call["talkgroup"], duration)
             return
 
         air = self.is_air(call)
-        samples, tone_s = self.clean_audio(call, samples)
+        samples, tone_s = self.clean_audio(call, samples, filtered=filtered)
+        del filtered
+        step("preparing Whisper hints")
 
         started = time.perf_counter()
         context = (call["talkgroup_label"], call["talkgroup_group"])

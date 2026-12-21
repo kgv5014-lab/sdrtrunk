@@ -47,7 +47,7 @@ import org.slf4j.LoggerFactory;
 public class SampleDropMonitor
 {
     private static final Logger LOG = LoggerFactory.getLogger(SampleDropMonitor.class);
-    private static final DecimalFormat PERCENT_FORMAT = new DecimalFormat("0.00");
+    private long mLongestGapNanos;
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
     //Evaluation window
     static final long WINDOW_NANOS = 5 * NANOS_PER_SECOND;
@@ -106,6 +106,12 @@ public class SampleDropMonitor
         process(sampleCount, System.nanoTime());
     }
 
+    // Largest inter-arrival interval in this reporting period. A gap alone does not prove loss.
+    long longestGapNanos()
+    {
+        return mLongestGapNanos;
+    }
+
     /**
      * Starts a new measurement with the next buffer.  Invoked by the tuner controller when the sample stream starts (or
      * restarts), so that the time the stream was stopped isn't counted as dropped samples.  Thread safe.
@@ -142,6 +148,7 @@ public class SampleDropMonitor
             return;
         }
 
+        mLongestGapNanos = Math.max(mLongestGapNanos, now - mLastBuffer);
         mLastBuffer = now;
         //The samples of each buffer arriving within the window (after the window's starting buffer) were produced during
         //the window.
@@ -161,6 +168,7 @@ public class SampleDropMonitor
      */
     private void restart(long now)
     {
+        mLongestGapNanos = 0;
         mStarted = true;
         mWindowStart = now;
         mLastBuffer = now;
@@ -217,11 +225,13 @@ public class SampleDropMonitor
             double percent = mUnreportedDroppedSamples / (sampleRate * period) * 100.0;
             LOG.warn("Tuner [" + mTunerNameSupplier.get() + "] is dropping samples - approximately [" +
                     (long)mUnreportedDroppedSamples + "] samples (" + Math.round(milliseconds) + " ms, " +
-                    PERCENT_FORMAT.format(percent) + "% of the sample stream) were lost over the last " +
-                    Math.round(period) + " seconds.  The USB bus or the computer isn't keeping up with the tuner's " +
+                    new DecimalFormat("0.00").format(percent) + "% of the sample stream) were lost over the last " +
+                    Math.round(period) + " seconds. Longest buffer gap: " +
+                    Math.round(mLongestGapNanos / 1e6) + " ms. The USB bus or the computer isn't keeping up with the tuner's " +
                     "sample rate.  Dropped samples cause decoders to lose sync and cause choppy audio.  Try a " +
                     "different USB port or USB controller, avoid USB hubs and extension cables, don't share the USB " +
                     "controller with other tuners, or lower the tuner sample rate.");
+            mLongestGapNanos = 0;
             mLastLog = now;
             mReportStart = now;
             mUnreportedDroppedSamples = 0.0;

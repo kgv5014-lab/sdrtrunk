@@ -456,6 +456,7 @@ LOAD_COLUMNS = (
     ("java", "cpu_java", "mean", "{:4.0f}"),
     ("python", "cpu_python", "mean", "{:6.0f}"),
     ("ollama", "cpu_ollama", "mean", "{:6.0f}"),
+    ("dwm", "cpu_dwm", "mean", "{:3.0f}"),
     ("defndr", "cpu_msmpeng", "mean", "{:6.0f}"),
     ("late", "late", "sum", "{:4.0f}"),
 )
@@ -506,7 +507,7 @@ def print_report(report, out=None, top=10):
           "buffer, IFFT, per-channel, other); 'unabl' = TunerManager 'Unable to source channel'; 'retun' = retune "
           "errors; 'heapMB' = peak Java heap on log lines." % unit, file=out)
     if has_load:
-        print("Load (typeperf): CPU% = whole CPU; java/python/ollama/defndr = % of ONE core (summed over all their "
+        print("Load (typeperf): CPU% = whole CPU; java/python/ollama/dwm/defndr = % of ONE core (summed over all their "
               "processes); runq = longest processor queue; freeMB = lowest free memory; pgIn/s = pages read from disk "
               "per second (hard page faults); late = typeperf samples that came late (the PC was held up).", file=out)
     print("", file=out)
@@ -657,6 +658,7 @@ COMPARE_METRICS = (
     ("java page faults /s", "faults_java"),
     ("python % of one core", "cpu_python"),
     ("ollama % of one core", "cpu_ollama"),
+    ("Desktop Window Manager % of one core", "cpu_dwm"),
     ("Defender % of one core", "cpu_msmpeng"),
     ("Late typeperf samples", "late"),
 )

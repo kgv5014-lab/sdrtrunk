@@ -211,6 +211,7 @@ def test_counter_key():
     assert dr.counter_key("\\\\PC\\Memory\\Available MBytes") == ("free_mb", 1.0)
     assert dr.counter_key("\\\\PC\\Process(python#3)\\% Processor Time") == ("cpu_python", 1.0)
     assert dr.counter_key("\\\\PC\\Process(MsMpEng)\\% Processor Time") == ("cpu_msmpeng", 1.0)
+    assert dr.counter_key("\\\\PC\\Process(dwm#1)\\% Processor Time") == ("cpu_dwm", 1.0)
     assert dr.counter_key("\\\\PC\\Process(_Total)\\% Processor Time") is None
     assert dr.counter_key("\\\\PC\\Network Interface(x)\\Bytes Total/sec") is None
 

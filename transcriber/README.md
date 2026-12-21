@@ -1118,3 +1118,10 @@ python -m pytest tests
 
 The tests post uploads laid out byte for byte the way SDRTrunk's `RdioScannerBuilder` builds them, and
 use stand-ins for both Whisper backends, so they run without a GPU or a model download.
+
+### Learned hints during startup
+
+When learned hints are enabled, live calls can proceed while the history scan runs in the background.
+The first calls still use current incident context and configured vocabulary. Historical suggestions appear
+when the scan finishes. Later refreshes keep the previous counts available. Offline comparisons still wait
+for the requested history. Slow-call logs separate preparing Whisper hints from cleaning audio.

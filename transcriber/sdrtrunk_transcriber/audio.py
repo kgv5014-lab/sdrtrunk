@@ -136,9 +136,9 @@ def boost_presence(samples: np.ndarray, gain_db: float) -> np.ndarray:
 
 def _frames(samples: np.ndarray) -> np.ndarray:
     padded = np.concatenate([np.zeros(HISS_FRAME, np.float32), samples, np.zeros(HISS_FRAME, np.float32)])
-    count = 1 + (len(padded) - HISS_FRAME) // HISS_HOP
-    index = np.arange(HISS_FRAME)[None, :] + HISS_HOP * np.arange(count)[:, None]
-    return padded[index] * HISS_WINDOW
+    # View the overlapping frames directly without an int64 gather matrix or a copy of every frame.
+    return np.lib.stride_tricks.sliding_window_view(padded, HISS_FRAME)[::HISS_HOP] * HISS_WINDOW
+
 
 
 def _overlap_add(frames: np.ndarray, length: int) -> np.ndarray:
@@ -187,8 +187,8 @@ def reduce_hiss(samples: np.ndarray) -> tuple[np.ndarray, bool]:
 def _tone_frames(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per frame: whether it is a pure tone, whether it is loud enough to count, and its strongest pitch."""
     count = 1 + (len(samples) - FRAME) // HOP
-    index = np.arange(FRAME)[None, :] + HOP * np.arange(count)[:, None]
-    power = np.abs(np.fft.rfft(samples[index] * np.hanning(FRAME), axis=1)) ** 2
+    frames = np.lib.stride_tricks.sliding_window_view(samples, FRAME)[::HOP]
+    power = np.abs(np.fft.rfft(frames * np.hanning(FRAME), axis=1)) ** 2
     freqs = np.fft.rfftfreq(FRAME, 1.0 / WHISPER_RATE)
     band = (freqs >= VOICE_LOW_HZ[1]) & (freqs <= VOICE_HIGH_HZ[0])
     power = power[:, band]
@@ -344,7 +344,12 @@ def clean(samples: np.ndarray, remove_tones: bool = True,
     """Prepares a call for Whisper: voice band only, FM hiss turned down, steady tones cut out, the
     consonant range turned up by presence_db, speech at a standard level. Returns the cleaned samples and
     how many seconds of tone were cut."""
-    filtered = band_pass(samples.astype(np.float32))
+    return clean_filtered(band_pass(np.asarray(samples, dtype=np.float32)), remove_tones, reduce_noise, presence_db)
+
+
+def clean_filtered(filtered: np.ndarray, remove_tones: bool, reduce_noise: bool,
+                   presence_db: float) -> tuple[np.ndarray, float]:
+    """Finish clean() on the voice band already computed for station ID detection."""
     if reduce_noise:
         filtered, _ = reduce_hiss(filtered)
     tone_s = 0.0

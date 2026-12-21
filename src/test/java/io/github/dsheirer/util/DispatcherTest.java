@@ -94,6 +94,9 @@ public class DispatcherTest
         dispatcher.stop();
 
         assertEquals(List.of(0, 1, 2, 3, 4), received);
+        assertEquals(10, dispatcher.getDroppedCount());
+        dispatcher.receive(101);
+        assertEquals(10, dispatcher.getDroppedCount(), "Stopped inputs are not capacity drops");
     }
 
     /**
@@ -109,7 +112,8 @@ public class DispatcherTest
         awaitSize(received, MAXIMUM_QUEUE_SIZE + 2);
         dispatcher.stop();
 
-        assertEquals(99, received.get(received.size() - 1));
+        assertEquals(List.of(0, 1, 2, 3, 4, 99), received);
+        assertEquals(10, dispatcher.getDroppedCount());
     }
 
     /**
@@ -141,6 +145,7 @@ public class DispatcherTest
         dispatcher.stop();
 
         assertEquals(List.of(0, 1, 2, 3, 0), received);
+        assertEquals(1, dispatcher.getDroppedCount());
     }
 
     /**

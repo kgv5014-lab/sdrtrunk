@@ -165,4 +165,17 @@ public class SampleDropMonitorTest
         stream.run(20);
         assertEquals(0, stream.dropped());
     }
+
+    @Test
+    void deliveryGapIsSeparateFromLossAndResetsOnRestart()
+    {
+        SampleDropMonitor monitor = new SampleDropMonitor(() -> "test", () -> SAMPLE_RATE);
+        monitor.process(BUFFER, 0);
+        monitor.process(BUFFER, 350_000_000L);
+        monitor.process(BUFFER, 351_000_000L);
+        assertEquals(350_000_000L, monitor.longestGapNanos());
+        assertEquals(0, monitor.getTotalDroppedSamples());
+        monitor.process(BUFFER, 4_000_000_000L);
+        assertEquals(0, monitor.longestGapNanos());
+    }
 }

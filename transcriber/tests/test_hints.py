@@ -564,3 +564,41 @@ def test_the_service_keeps_units_read_out_in_hint_order(tmp_path):
     text, junk = worker._finish(Transcript("Copy, 1746, 1750, 1783, meet at the lot.", -0.5), list(terms), call,
                                 context)
     assert text == "Copy, meet at the lot." and junk == ["hint echo"]
+
+
+def test_live_history_refresh_never_blocks_or_uses_future_hints(tmp_path, monkeypatch):
+    import threading
+    from sdrtrunk_transcriber.hints import LiveHints
+
+    hints = LiveHints(tmp_path / "calls.db", HintsConfig())
+    started, release = threading.Event(), threading.Event()
+    scans = []
+
+    def slow_scan(when):
+        scans.append(when)
+        started.set()
+        assert release.wait(5)
+        return {"places": {"": ["Main Street"]}, "units": {}}
+
+    monkeypatch.setattr(hints, "_build_history", slow_scan)
+    try:
+        assert hints.history(NOW)["places"] == {}
+        assert started.wait(2)
+        assert hints.history(NOW + 1)["places"] == {}
+        release.set()
+        hints._refresh.join(2)
+        assert hints.history(NOW)["places"][""] == ["Main Street"]
+        assert hints.history(NOW - 1)["places"] == {}
+        assert scans == [NOW]
+
+        release.clear()
+        started.clear()
+        later = NOW + hints.config.refresh_minutes * 60
+        assert hints.history(later)["places"][""] == ["Main Street"]
+        assert started.wait(2)
+        assert hints.history(later + 1)["places"][""] == ["Main Street"]
+    finally:
+        release.set()
+        assert hints.stop()
+    hints.history(later + 86400)
+    assert scans == [NOW, later]

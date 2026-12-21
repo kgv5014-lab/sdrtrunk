@@ -64,7 +64,10 @@ public class RTL2832TunerController extends TunerController
     public static final long FREQUENCY_DEFAULT = 101_100_000;
     //Bytes per USB transfer, each containing 32,768 complex samples of interleaved unsigned 8-bit I/Q
     private static final int USB_TRANSFER_BUFFER_SIZE = 65_536;
-    private static final int USB_TRANSFER_BUFFER_COUNT = 16;
+    // At 2.4 MSPS, 32 outstanding transfers hold ~437 ms versus ~218 ms for 16. The extra
+    // 1 MiB per tuner absorbs short host stalls without changing the size of a delivered block.
+    private static final int USB_TRANSFER_BUFFER_COUNT =
+        transferCount(Integer.getInteger("sdrtrunk.rtl.transfers", 32));
     private static final int EEPROM_SIZE = 256;
     private static final int LIBUSB_ERROR_PIPE = -9;
     private static final int CONTROL_ATTEMPTS = 3;
@@ -499,6 +502,11 @@ public class RTL2832TunerController extends TunerController
         }
 
         return true;
+    }
+
+    static int transferCount(int requested)
+    {
+        return requested >= 16 && requested <= 64 ? requested : 32;
     }
 
     /**

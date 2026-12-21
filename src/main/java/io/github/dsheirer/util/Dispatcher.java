@@ -47,14 +47,15 @@ public class Dispatcher<E> implements Listener<E>
     private final static Logger mLog = LoggerFactory.getLogger(Dispatcher.class);
     private static final long OVERFLOW_LOG_INTERVAL_MILLISECONDS = 10000;
     private final BlockingQueue<E> mQueue;
-    private Listener<E> mListener;
+    private volatile Listener<E> mListener;
     private final AtomicBoolean mRunning = new AtomicBoolean();
     private String mThreadName;
     private ScheduledExecutorService mExecutorService;
     private ScheduledFuture<?> mScheduledFuture;
     private final long mInterval;
     private HeartbeatManager mHeartbeatManager;
-    private long mDroppedCount = 0;
+    private final AtomicLong mDroppedCount = new AtomicLong();
+    private long mReportedDrops;
     private long mLastOverflowLogTimestamp = 0;
     private final ToLongFunction<E> mWeigher;
     private volatile long mMaximumQueuedWeight = Long.MAX_VALUE;
@@ -236,19 +237,35 @@ public class Dispatcher<E> implements Listener<E>
 
         if(!queued)
         {
-            mDroppedCount++;
-            long now = System.currentTimeMillis();
-
-            if(now - mLastOverflowLogTimestamp >= OVERFLOW_LOG_INTERVAL_MILLISECONDS)
-            {
-                mLog.warn("Dispatcher [" + mThreadName + "] queue is full, consumer is not keeping up - dropped [" +
-                    mDroppedCount + "] elements");
-                mLastOverflowLogTimestamp = now;
-                mDroppedCount = 0;
-            }
+            // The producer can be the USB receive thread. Never make it wait for log I/O during overload.
+            mDroppedCount.incrementAndGet();
         }
 
         return queued;
+    }
+
+    /**
+     * Lifetime count of rejected elements due to capacity, independent of log throttling.
+     */
+    public long getDroppedCount()
+    {
+        return mDroppedCount.get();
+    }
+
+    private void reportOverflow()
+    {
+        long dropped = mDroppedCount.get();
+        if(dropped != mReportedDrops)
+        {
+            long now = System.currentTimeMillis();
+            if(now - mLastOverflowLogTimestamp >= OVERFLOW_LOG_INTERVAL_MILLISECONDS)
+            {
+                mLog.warn("Dispatcher [" + mThreadName + "] queue is full, consumer is not keeping up - dropped [" +
+                    (dropped - mReportedDrops) + "] elements since previous report, total [" + dropped + "]");
+                mLastOverflowLogTimestamp = now;
+                mReportedDrops = dropped;
+            }
+        }
     }
 
     /**
@@ -361,24 +378,23 @@ public class Dispatcher<E> implements Listener<E>
     /**
      * Processes elements from the queue.  Note: this should only be invoked on the Processor thread.
      */
-    private void process()
+    private void process(List<E> elements)
     {
-        List<E> elements = new ArrayList<>();
-
         mQueue.drainTo(elements);
 
         for(E element: elements)
         {
-            if(mRunning.get() && mListener != null)
+            Listener<E> listener = mListener;
+            if(mRunning.get() && listener != null)
             {
                 try
                 {
-                    mListener.receive(element);
+                    listener.receive(element);
                 }
                 catch(Throwable t)
                 {
                     mLog.error("Error while dispatching element [" + element.getClass() + "] to listener [" +
-                            mListener.getClass() + "]", t);
+                            listener.getClass() + "]", t);
                 }
             }
 
@@ -402,44 +418,51 @@ public class Dispatcher<E> implements Listener<E>
      */
     class Processor implements Runnable
     {
-        private final AtomicBoolean mRunning = new AtomicBoolean();
+        // One batch per scheduled task, never shared with another generation after a restart.
+        private List<E> mBatch = new ArrayList<>();
 
         @Override
         public void run()
         {
-            if(mRunning.compareAndSet(false, true))
+            // A fixed-rate task never overlaps itself on the single-thread executor.
+            try
             {
-                process();
-                mRunning.set(false);
+                process(mBatch);
             }
+            finally
+            {
+                // Do not retain an unusually large backing array after a burst on an unbounded queue.
+                if(mBatch.size() > 4096)
+                {
+                    mBatch = new ArrayList<>();
+                }
+                else
+                {
+                    mBatch.clear();
+                }
+            }
+
+            reportOverflow();
         }
     }
 
     /**
-     * Processor to service the buffer queue and distribute the buffers to the registered listener.  Includes a
-     * support for commanding a heart beat with each processing interval.
+     * Broadcast one heartbeat per interval even if the batch was empty.
      */
-    class ProcessorWithHeartbeat implements Runnable
+    class ProcessorWithHeartbeat extends Processor
     {
-        private final AtomicBoolean mRunning = new AtomicBoolean();
-
         @Override
         public void run()
         {
-            if(mRunning.compareAndSet(false, true))
+            super.run();
+
+            try
             {
-                process();
-
-                try
-                {
-                    mHeartbeatManager.broadcast();
-                }
-                catch(Throwable t)
-                {
-                    mLog.error("Error broadcasting heartbeat during Dispatcher processing interval", t);
-                }
-
-                mRunning.set(false);
+                mHeartbeatManager.broadcast();
+            }
+            catch(Throwable t)
+            {
+                mLog.error("Error broadcasting heartbeat during Dispatcher processing interval", t);
             }
         }
     }

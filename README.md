@@ -169,3 +169,11 @@ and commit it with the workflow change:
 gh extension install github/gh-actions-lock
 gh actions-lock
 ```
+
+### RTL reception during short stalls
+
+The RTL receiver requests 32 USB transfers of 64 KiB each. At 2.4 MSPS that holds about 437 ms of I/Q
+per tuner. For a comparison with the older depth, add `-Dsdrtrunk.rtl.transfers=16` to `SDR_TRUNK_OPTS` and restart.
+Values from 16 through 64 are supported. Out-of-range values use 32. Each extra transfer costs 64 KiB per tuner.
+A sample loss warning includes the longest gap between buffers during that reporting period. Delayed delivery can
+catch up, so the gap alone does not measure lost audio. See [the investigation notes](docs/plans/performance-reliability.md).

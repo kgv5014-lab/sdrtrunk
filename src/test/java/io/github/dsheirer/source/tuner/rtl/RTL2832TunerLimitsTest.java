@@ -45,4 +45,13 @@ public class RTL2832TunerLimitsTest
         assertEquals(R8xTunerConfiguration.MINIMUM_TUNABLE_FREQUENCY_HZ, controller.getTunerMinimumFrequency());
         assertEquals(R8xTunerConfiguration.MAXIMUM_TUNABLE_FREQUENCY_HZ, controller.getTunerMaximumFrequency());
     }
+
+    @Test
+    public void transferDepthAllowsBaselineAndBoundsNativeMemory()
+    {
+        assertEquals(16, RTL2832TunerController.transferCount(16));
+        assertEquals(64, RTL2832TunerController.transferCount(64));
+        assertEquals(32, RTL2832TunerController.transferCount(0));
+        assertEquals(32, RTL2832TunerController.transferCount(Integer.MAX_VALUE));
+    }
 }

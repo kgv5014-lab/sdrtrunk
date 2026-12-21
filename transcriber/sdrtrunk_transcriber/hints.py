@@ -407,3 +407,58 @@ class LearnedHints:
         for talkgroup, counter in counts.items():
             ranked[talkgroup] = [name for name, n in counter.most_common() if n >= self.config.min_count]
         return ranked
+
+
+class LiveHints(LearnedHints):
+    """Keep the 30-day scan off the live transcription path. Offline comparisons still wait for exact history."""
+
+    def __init__(self, db_path: Path, config: HintsConfig):
+        super().__init__(db_path, config)
+        self._refresh: threading.Thread | None = None
+        self._closing = threading.Event()
+        self._retry_after = 0.0
+
+    def history(self, when: float) -> dict:
+        with self._lock:
+            # Never use future calls as context for an older call. A cold cache still gets
+            # the live incidents and the other vocabulary sources in terms() and prompt_terms().
+            if self._history is not None and when < self._history_until:
+                return {"places": {}, "units": {}}
+            due = self._history is None or when - self._history_until >= self.config.refresh_minutes * 60
+            if (due and not self._closing.is_set() and time.monotonic() >= self._retry_after
+                    and not (self._refresh and self._refresh.is_alive())):
+                self._refresh = threading.Thread(target=self._rebuild, args=(when,), name="hint-history", daemon=True)
+                self._refresh.start()
+            return self._history or {"places": {}, "units": {}}
+
+    def _rebuild(self, when: float):
+        started = time.perf_counter()
+        try:
+            history = self._build_history(when)
+        except Exception:
+            if not self._closing.is_set():
+                with self._lock:
+                    self._retry_after = time.monotonic() + 60
+                log.exception("Learned hints: history refresh failed, keeping previous counts")
+            return
+        with self._lock:
+            self._history = history
+            self._history_until = when
+        log.info("Learned hints: %d places and %d units from the last %d days, in %.1f s",
+                 len(history["places"].get("", [])), len(history["units"].get("", [])),
+                 self.config.history_days, time.perf_counter() - started)
+
+    def _connect(self):
+        conn = super()._connect()
+        if conn is not None and threading.current_thread() is self._refresh:
+            # The scan owns a separate read-only connection, closed in _build_history's finally.
+            conn.set_progress_handler(self._closing.is_set, 1000)
+        return conn
+
+    def stop(self, timeout: float = 10) -> bool:
+        with self._lock:
+            self._closing.set()
+            thread = self._refresh
+        if thread:
+            thread.join(timeout)
+        return not (thread and thread.is_alive())

@@ -67,7 +67,7 @@ python drop_report.py --days 7 --load %USERPROFILE%\SDRTrunk-load
 
 The table gets extra columns: `CPU%` (average) and `CPUmax`, `runq` (most programs waiting for a CPU), `freeMB` (least
 free memory), `pgIn/s` (pages read back from disk per second: high values mean memory is short), the CPU of java,
-python, ollama and Defender (in % of **one** core; 400 = all four cores), and `late` (samples typeperf itself took
+python, ollama, Desktop Window Manager (dwm) and Defender (in % of **one** core; 400 = all four cores), and `late` (samples typeperf itself took
 too long to take, a sign the whole PC was held up).
 
 At the end, a small table compares the load in minutes without drops, with drops on 1-2 tuners and with drops on 3 or

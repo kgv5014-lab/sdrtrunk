@@ -41,7 +41,7 @@ from .alerts import Alerter
 from .backends import create_backend
 from .codes import CodeBook
 from .corrections import CorrectionBook
-from .hints import LearnedHints
+from .hints import LiveHints
 from .places import PlaceBook
 from .address_fix import AddressBook, AddressFixer
 from .addresses import Gazetteer
@@ -248,7 +248,7 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         placebook = PlaceBook(config.places_path, config.places.prompt_chars, config.places.areas)
         codebook = CodeBook(config.codes_path, config.codes.time_window_minutes, placebook.street_at)
         corrections = CorrectionBook(config.corrections_path)
-        hints = LearnedHints(data_path / "calls.db", config.hints) if config.hints.enabled else None
+        hints = LiveHints(data_path / "calls.db", config.hints) if config.hints.enabled else None
         gazetteer = Gazetteer(config.geo_path, config.places_path) \
             if config.map.enabled or config.places.fix_addresses else None
         address_book = AddressBook(config.ranges_path)
@@ -415,6 +415,8 @@ def create_app(config: Config, backend_factory=create_backend) -> FastAPI:
         # so it never holds Whisper while the transcriber finishes its call.
         stopped = [second_look.stop()] if second_look else []
         stopped += [worker.stop(), recordings.stop()]
+        if hints:
+            stopped.append(hints.stop())
         if aircraft:
             stopped.append(aircraft.stop())
         if traffic:
